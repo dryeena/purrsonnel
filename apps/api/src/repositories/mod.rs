@@ -19,3 +19,4 @@ pub mod startup;
 pub mod terms;
 pub mod volunteers;
 pub mod directory;
+pub mod workspaces;

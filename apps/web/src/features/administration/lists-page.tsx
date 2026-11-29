@@ -20,6 +20,7 @@ import { refresh } from '../../lib/events';
 import { downloadCsv } from '../../lib/exports';
 import { api } from '../../services/api-client';
 import type { Row } from '../../types/api';
+import { BulkPeoplePicker } from '../people/bulk-edit';
 
 import { describeFilter } from './filter-builder';
 import { FilterBuilder } from './filter-builder';
@@ -30,6 +31,7 @@ export function Lists(_: { path?: string }) {
   const { data, error, loading } = useData<Row[]>('/saved-lists');
   const { data: jobs } = useData<Row[]>('/bulk-changes');
   const [create, setCreate] = useState(false);
+  const [selectPeople, setSelectPeople] = useState(false);
   const [filter, setFilter] = useState<Row>({ op: 'and', args: [] });
   const [results, setResults] = useState<Row | null>(null);
   const [chosen, setChosen] = useState<Row | null>(null);
@@ -42,6 +44,9 @@ export function Lists(_: { path?: string }) {
         title="Lists & bulk actions"
         description="Save a useful view. Review every change. Keep a clear record."
       >
+        <button type="button" class="button secondary" onClick={() => setSelectPeople(true)}>
+          Select people to update
+        </button>
         <button type="button" class="button primary" onClick={() => setCreate(true)}>
           <Icon name="plus" size={16} />
           Create saved list
@@ -146,6 +151,7 @@ export function Lists(_: { path?: string }) {
           </Empty>
         )}
       </Panel>
+      {selectPeople && <BulkPeoplePicker onClose={() => setSelectPeople(false)} />}
       {editing && (
         <Modal title="Edit saved list" onClose={() => setEditing(null)} wide>
           <FilterBuilder

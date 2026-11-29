@@ -105,19 +105,35 @@ pub async fn switch_select_users<C: ConnectionTrait, T: TryGetable>(db: &C, p1: 
     db.query_one(statement).await?.ok_or_else(|| DbErr::RecordNotFound("Record not found".into()))?.try_get_by_index(0)
 }
 
-pub async fn me_select_people_directory<C: ConnectionTrait, T: TryGetable>(db: &C, p1: impl Into<Value>) -> Result<T, DbErr> {
+pub async fn me_select_people_directory<C: ConnectionTrait, T: TryGetable>(db: &C, p1: impl Into<Value>, workspace: uuid::Uuid) -> Result<T, DbErr> {
     let p1: Value = p1.into();
-    let mut query = Query::select();
-    query.from(people_directory::Entity);
-    query.expr(Func::cust(Alias::new("to_jsonb")).arg(Expr::col(Alias::new("people_directory"))));
-    query.cond_where(Expr::expr(SimpleExpr::from(Expr::col(people_directory::Column::Id))).eq(Expr::value(p1.clone())));
-    let statement = db.get_database_backend().build(&query);
+    let statement = Statement::from_sql_and_values(DbBackend::Postgres,r#"
+      SELECT to_jsonb(d)||jsonb_build_object('is_system_admin',EXISTS(SELECT 1 FROM system_administrators a WHERE a.user_id=d.id)) FROM workspace_people_directory d WHERE d.id=$1 AND d.workspace_id=$2
+      UNION ALL
+      SELECT jsonb_build_object('id',u.id,'workspace_id',$2,'display_name',u.display_name,'myfwa_id',u.myfwa_id,
+        'status',u.status,'personnel_level_id',NULL,'primary_department_id',NULL,'volunteer_eligible',false,
+        'level',NULL,'rank',NULL,'department',NULL,'departments','[]'::jsonb,'service_years','[]'::jsonb,
+        'verified_years',0,'skills','[]'::jsonb,'profile_fields','{}'::jsonb,'created_at',u.created_at,'updated_at',u.updated_at,'is_system_admin',true)
+      FROM users u JOIN system_administrators a ON a.user_id=u.id WHERE u.id=$1
+        AND NOT EXISTS(SELECT 1 FROM workspace_memberships m WHERE m.user_id=u.id AND m.workspace_id=$2)
+    "#,vec![p1,workspace.into()]);
     db.query_one(statement).await?.ok_or_else(|| DbErr::RecordNotFound("Record not found".into()))?.try_get_by_index(0)
 }
 
-pub async fn me_select_permission_grants<C: ConnectionTrait, T: TryGetable>(db: &C, p1: impl Into<Value>) -> Result<Vec<T>, DbErr> {
+pub async fn me_select_permission_grants<C: ConnectionTrait, T: TryGetable>(db: &C, p1: impl Into<Value>, workspace: uuid::Uuid) -> Result<Vec<T>, DbErr> {
     let p1: Value = p1.into();
-    let statement = Statement::from_sql_and_values(DbBackend::Postgres,"SELECT jsonb_build_object('permission',permission,'scope_type',scope_type,'scope_id',scope_id) FROM permission_grants WHERE user_id=$1 UNION ALL SELECT jsonb_build_object('permission',t.permission,'scope_type','global','scope_id',NULL) FROM permission_thresholds t JOIN users u ON u.id=$1 JOIN personnel_levels l ON l.id=u.personnel_level_id WHERE u.status='active' AND l.active AND l.rank>=t.minimum_rank",vec![p1]);
+    let statement = Statement::from_sql_and_values(DbBackend::Postgres,r#"
+      SELECT jsonb_build_object('permission',g.permission,'scope_type',g.scope_type,'scope_id',g.scope_id)
+      FROM permission_grants g JOIN workspace_memberships m ON m.user_id=g.user_id AND m.workspace_id=g.workspace_id AND m.status='active'
+      WHERE g.user_id=$1 AND g.workspace_id=$2 AND g.permission NOT IN ('settings.manage','workspace.roles.manage')
+      UNION
+      SELECT jsonb_build_object('permission',capability,'scope_type','global','scope_id',NULL)
+      FROM unnest(ARRAY['requests.send','people.read','people.edit','people.bulk_update','people.read_sensitive',
+        'organization.manage','terms.manage','terms.read_compliance','volunteer.time.submit','volunteer.time.approve',
+        'volunteer.time.admin','positions.manage','applications.submit','applications.review','interviews.manage',
+        'interviews.decide','interviews.finalize','settings.manage','audit.read','workspace.roles.manage']) capability
+      WHERE has_workspace_permission($1,$2,capability,NULL)
+    "#,vec![p1,workspace.into()]);
     db.query_all(statement).await?.into_iter().map(|row| row.try_get_by_index(0)).collect()
 }
 

@@ -5,24 +5,24 @@ use sea_orm::sea_query::{Alias, Condition, Expr, Func, LockType, OnConflict, Ord
 use crate::entities::*;
 mod postgres {
 /// PostgreSQL-specific policy, projection, conflict handling, or locking workflow.
-pub(super) const LIST_SELECT_VOLUNTEER_ENTRIES: &str = "SELECT to_jsonb(e)||jsonb_build_object('volunteer_name',u.display_name,'department',d.name,'event',ev.name,'decided_by_name',a.display_name) FROM volunteer_entries e JOIN users u ON u.id=e.volunteer_user_id JOIN departments d ON d.id=e.department_id LEFT JOIN event_editions ev ON ev.id=e.event_edition_id LEFT JOIN users a ON a.id=e.decided_by_user_id WHERE e.volunteer_user_id=$1 OR has_permission($1,'volunteer.time.approve',e.department_id) OR has_permission($1,'volunteer.time.admin',e.department_id) ORDER BY e.created_at DESC,e.id LIMIT $2 OFFSET $3";
+pub(super) const LIST_SELECT_VOLUNTEER_ENTRIES: &str = "SELECT to_jsonb(e)||jsonb_build_object('volunteer_name',u.display_name,'department',d.name,'event',ev.name,'decided_by_name',a.display_name) FROM volunteer_entries e JOIN users u ON u.id=e.volunteer_user_id JOIN departments d ON d.id=e.department_id LEFT JOIN event_editions ev ON ev.id=e.event_edition_id LEFT JOIN users a ON a.id=e.decided_by_user_id WHERE e.workspace_id='00000000-0000-4000-8000-000000000001' AND (e.volunteer_user_id=$1 OR has_permission($1,'volunteer.time.approve',e.department_id) OR has_permission($1,'volunteer.time.admin',e.department_id)) ORDER BY e.created_at DESC,e.id LIMIT $2 OFFSET $3";
 /// PostgreSQL-specific policy, projection, conflict handling, or locking workflow.
-pub(super) const CREATE_SELECT_USERS: &str = "SELECT volunteer_eligible AND myfwa_id IS NOT NULL AND status='active' FROM users WHERE id=$1";
+pub(super) const CREATE_SELECT_USERS: &str = "SELECT m.volunteer_eligible AND m.personnel_level_id IS NULL AND m.status='active' AND u.myfwa_id IS NOT NULL AND u.status='active' FROM users u JOIN workspace_memberships m ON m.user_id=u.id AND m.workspace_id='00000000-0000-4000-8000-000000000001' WHERE u.id=$1";
 /// PostgreSQL-specific policy, projection, conflict handling, or locking workflow.
-pub(super) const CREATE_SELECT_VOLUNTEER_ENTRIES: &str = "SELECT EXISTS(SELECT 1 FROM volunteer_entries WHERE volunteer_user_id=$1 AND status IN ('draft','submitted','approved') AND started_at<$3 AND ended_at>$2)";
+pub(super) const CREATE_SELECT_VOLUNTEER_ENTRIES: &str = "SELECT EXISTS(SELECT 1 FROM volunteer_entries WHERE workspace_id='00000000-0000-4000-8000-000000000001' AND volunteer_user_id=$1 AND status IN ('draft','submitted','approved') AND started_at<$3 AND ended_at>$2)";
 /// PostgreSQL-specific policy, projection, conflict handling, or locking workflow.
-pub(super) const TRANSITION_SELECT_USERS: &str = "SELECT volunteer_eligible AND myfwa_id IS NOT NULL AND status='active' FROM users WHERE id=$1 FOR SHARE";
-pub(super) const APPROVER_SELECT_USERS: &str = "SELECT status='active' AND personnel_level_id IS NOT NULL FROM users WHERE id=$1";
+pub(super) const TRANSITION_SELECT_USERS: &str = "SELECT m.volunteer_eligible AND m.personnel_level_id IS NULL AND m.status='active' AND u.myfwa_id IS NOT NULL AND u.status='active' FROM users u JOIN workspace_memberships m ON m.user_id=u.id AND m.workspace_id='00000000-0000-4000-8000-000000000001' WHERE u.id=$1 FOR SHARE OF u,m";
+pub(super) const APPROVER_SELECT_USERS: &str = "SELECT u.status='active' AND m.status='active' AND m.personnel_level_id IS NOT NULL FROM users u JOIN workspace_memberships m ON m.user_id=u.id AND m.workspace_id='00000000-0000-4000-8000-000000000001' WHERE u.id=$1";
 /// PostgreSQL-specific policy, projection, conflict handling, or locking workflow.
 pub(super) const TRANSITION_UPDATE_VOLUNTEER_ENTRIES: &str = "UPDATE volunteer_entries SET status=$2,submitted_at=CASE WHEN $2='submitted' THEN now() ELSE submitted_at END,version=version+1,updated_at=now() WHERE id=$1";
 /// PostgreSQL-specific policy, projection, conflict handling, or locking workflow.
 pub(super) const QR_INSERT_VOLUNTEER_APPROVAL_TOKENS: &str = "INSERT INTO volunteer_approval_tokens(entry_id,token_hash,expires_at) VALUES($1,$2,now()+interval '10 minutes') RETURNING expires_at";
 /// PostgreSQL-specific policy, projection, conflict handling, or locking workflow.
-pub(super) const PREVIEW_SELECT_VOLUNTEER_APPROVAL_TOKENS: &str = "SELECT e.department_id,e.volunteer_user_id,to_jsonb(e)||jsonb_build_object('volunteer_name',u.display_name,'department',d.name) AS data FROM volunteer_approval_tokens t JOIN volunteer_entries e ON e.id=t.entry_id JOIN users u ON u.id=e.volunteer_user_id JOIN departments d ON d.id=e.department_id WHERE t.token_hash=$1 AND t.expires_at>now() AND t.revoked_at IS NULL AND t.redeemed_at IS NULL AND e.status='submitted'";
+pub(super) const PREVIEW_SELECT_VOLUNTEER_APPROVAL_TOKENS: &str = "SELECT e.department_id,e.volunteer_user_id,to_jsonb(e)||jsonb_build_object('volunteer_name',u.display_name,'department',d.name) AS data FROM volunteer_approval_tokens t JOIN volunteer_entries e ON e.id=t.entry_id JOIN users u ON u.id=e.volunteer_user_id JOIN departments d ON d.id=e.department_id WHERE e.workspace_id='00000000-0000-4000-8000-000000000001' AND t.token_hash=$1 AND t.expires_at>now() AND t.revoked_at IS NULL AND t.redeemed_at IS NULL AND e.status='submitted'";
 /// PostgreSQL-specific policy, projection, conflict handling, or locking workflow.
 pub(super) const DECIDE_SELECT_VOLUNTEER_APPROVAL_TOKENS_2: &str = "SELECT EXISTS(SELECT 1 FROM volunteer_approval_tokens WHERE token_hash=$1 AND expires_at>now() AND revoked_at IS NULL AND redeemed_at IS NULL)";
 /// PostgreSQL-specific policy, projection, conflict handling, or locking workflow.
-pub(super) const REPORT_SELECT_VOLUNTEER_ENTRIES: &str = "SELECT jsonb_build_object('user_id',u.id,'display_name',u.display_name,'department',d.name,'event_edition_id',ev.id,'event',ev.name,'minutes',sum(e.minutes_worked)) FROM volunteer_entries e JOIN users u ON u.id=e.volunteer_user_id JOIN departments d ON d.id=e.department_id LEFT JOIN event_editions ev ON ev.id=e.event_edition_id WHERE e.status='approved' AND (e.volunteer_user_id=$1 OR has_permission($1,'volunteer.time.approve',e.department_id) OR has_permission($1,'volunteer.time.admin',e.department_id)) GROUP BY u.id,d.id,ev.id ORDER BY d.name,u.display_name";
+pub(super) const REPORT_SELECT_VOLUNTEER_ENTRIES: &str = "SELECT jsonb_build_object('user_id',u.id,'display_name',u.display_name,'department',d.name,'event_edition_id',ev.id,'event',ev.name,'minutes',sum(e.minutes_worked)) FROM volunteer_entries e JOIN users u ON u.id=e.volunteer_user_id JOIN departments d ON d.id=e.department_id LEFT JOIN event_editions ev ON ev.id=e.event_edition_id WHERE e.workspace_id='00000000-0000-4000-8000-000000000001' AND e.status='approved' AND (e.volunteer_user_id=$1 OR has_permission($1,'volunteer.time.approve',e.department_id) OR has_permission($1,'volunteer.time.admin',e.department_id)) GROUP BY u.id,d.id,ev.id ORDER BY d.name,u.display_name";
 }
 
 pub async fn list_select_volunteer_entries<C: ConnectionTrait, T: TryGetable>(db: &C, p1: impl Into<Value>, p2: impl Into<Value>, p3: impl Into<Value>) -> Result<Vec<T>, DbErr> {
@@ -89,6 +89,7 @@ pub async fn transition_select_volunteer_entries<C: ConnectionTrait>(db: &C, p1:
     query.expr(SimpleExpr::from(Expr::col(volunteer_entries::Column::DepartmentId)));
     query.expr(SimpleExpr::from(Expr::col(volunteer_entries::Column::Status)));
     query.cond_where(Expr::expr(SimpleExpr::from(Expr::col(volunteer_entries::Column::Id))).eq(Expr::value(p1.clone())));
+    query.cond_where(Expr::col(Alias::new("workspace_id")).eq(uuid::Uuid::from_u128(0x00000000_0000_4000_8000_000000000001)));
     query.lock(LockType::Update);
     let statement = db.get_database_backend().build(&query);
     db.query_one(statement).await?.ok_or_else(|| DbErr::RecordNotFound("Record not found".into()))
@@ -118,6 +119,7 @@ pub async fn qr_select_volunteer_entries<C: ConnectionTrait>(db: &C, p1: impl In
     query.expr(SimpleExpr::from(Expr::col(volunteer_entries::Column::VolunteerUserId)));
     query.expr(SimpleExpr::from(Expr::col(volunteer_entries::Column::Status)));
     query.cond_where(Expr::expr(SimpleExpr::from(Expr::col(volunteer_entries::Column::Id))).eq(Expr::value(p1.clone())));
+    query.cond_where(Expr::col(Alias::new("workspace_id")).eq(uuid::Uuid::from_u128(0x00000000_0000_4000_8000_000000000001)));
     query.lock(LockType::Update);
     let statement = db.get_database_backend().build(&query);
     db.query_one(statement).await?.ok_or_else(|| DbErr::RecordNotFound("Record not found".into()))
@@ -164,6 +166,7 @@ pub async fn decide_select_volunteer_entries<C: ConnectionTrait>(db: &C, p1: imp
     query.expr(SimpleExpr::from(Expr::col(volunteer_entries::Column::DepartmentId)));
     query.expr(SimpleExpr::from(Expr::col(volunteer_entries::Column::Status)));
     query.cond_where(Expr::expr(SimpleExpr::from(Expr::col(volunteer_entries::Column::Id))).eq(Expr::value(p1.clone())));
+    query.cond_where(Expr::col(Alias::new("workspace_id")).eq(uuid::Uuid::from_u128(0x00000000_0000_4000_8000_000000000001)));
     query.lock(LockType::Update);
     let statement = db.get_database_backend().build(&query);
     db.query_one(statement).await?.ok_or_else(|| DbErr::RecordNotFound("Record not found".into()))

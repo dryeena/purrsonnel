@@ -10,6 +10,7 @@ export interface Grant {
 
 export interface Identity {
   user: Row;
+  workspace_id?: string;
   grants: Grant[];
   dev_mode: boolean;
   identities: Row[];

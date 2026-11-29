@@ -49,6 +49,7 @@ pub async fn execute(State(s):State<AppState>,p:Principal,Json(b):Json<Execute>)
   let current:Option<Value>=crate::repositories::lists::execute_select_users(&tx, (id).to_owned()).await?;
   if !allowed||current.as_ref()!=Some(&target["updated_at"]){results.push(json!({"id":id,"status":"conflict"}));continue;}
   if op["field"]=="status"{crate::repositories::lists::execute_update_users(&tx, (id).to_owned(), (op["value"].as_str().unwrap()).to_owned()).await?;}else{crate::repositories::lists::execute_update_users_2(&tx, (id).to_owned(), (op["value"].as_bool().unwrap()).to_owned()).await?;}
+  crate::repositories::workspaces::sync_legacy_membership(&tx,id).await?;
   audit(&mut tx,p.id,"people.bulk_updated","user",id,json!({"field":op["field"],"value":target["before"]}),op.clone()).await?;results.push(json!({"id":id,"status":"updated"}));
  }
  let status=if results.iter().any(|r|r["status"]=="conflict"){"partially_failed"}else{"completed"};crate::repositories::lists::execute_update_bulk_change_jobs(&tx, (b.preview_id).to_owned(), (status).to_owned(), (json!(results)).to_owned()).await?;tx.commit().await?;Ok(Json(json!({"status":status,"results":results})))

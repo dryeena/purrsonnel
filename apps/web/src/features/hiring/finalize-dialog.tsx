@@ -1,6 +1,6 @@
 import { useState } from 'preact/hooks';
 
-import { Form, Icon, Modal, Status } from '../../components/ui';
+import { ErrorBox, Form, Icon, Loading, Modal, Status } from '../../components/ui';
 import { useData } from '../../hooks/use-data';
 import { date } from '../../lib/date';
 import { refresh } from '../../lib/events';
@@ -10,7 +10,9 @@ import type { Row } from '../../types/api';
 
 export function Finalize({ application, onClose }: { application: Row; onClose: () => void }) {
   const [idempotencyKey] = useState(uuid);
-  const { data } = useData<Row[]>('/interviews?page_size=100');
+  const { data, error, loading } = useData<Row[]>(
+    `/interviews?page_size=100&application_id=${encodeURIComponent(application.id)}`,
+  );
   const [saved, setSaved] = useState<Row | null>(null);
   const interviews = data?.filter((interview) => interview.application_id === application.id);
 
@@ -29,6 +31,12 @@ export function Finalize({ application, onClose }: { application: Row; onClose: 
             requires a reason.
           </p>
           <div class="panel-responses">
+            <h3>Panel recommendations</h3>
+            {loading && <Loading />}
+            {error && <ErrorBox message={`Could not load panel recommendations: ${error}`} />}
+            {!loading && !error && interviews?.length === 0 && (
+              <p>No interview recommendations are available for this application.</p>
+            )}
             {interviews?.map((interview) => (
               <div key={interview.id} class="final-panel">
                 <strong>{date(interview.scheduled_start_at, true, interview.timezone)}</strong>

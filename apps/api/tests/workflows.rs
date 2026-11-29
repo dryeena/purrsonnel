@@ -11,13 +11,590 @@ use uuid::Uuid;
 struct Harness{db:PgPool,router:Router}
 #[derive(Clone)]struct Session{cookie:String,csrf:String}
 impl Harness{
- async fn new(db:PgPool)->Self{sqlx::query("SELECT seed_development()").execute(&db).await.unwrap();let router=app::router(AppState::new(sea_orm::SqlxPostgresConnector::from_sqlx_postgres_pool(db.clone()),Config{dev_auth:true,origin:"http://localhost:5173".into(),bind:"127.0.0.1:3000".into(),default_user:"dev.hr@purrsonnel.local".into(),max_volunteer_minutes:960}));Self{db,router}}
+ async fn new(db:PgPool)->Self{sqlx::query("SELECT seed_development()").execute(&db).await.unwrap();let orm=sea_orm::SqlxPostgresConnector::from_sqlx_postgres_pool(db.clone());purrsonnel_api::repositories::startup::seed_workspace_memberships(&orm).await.unwrap();let router=app::router(AppState::new(orm,Config{dev_auth:true,origin:"http://localhost:5173".into(),bind:"127.0.0.1:3000".into(),default_user:"dev.hr@purrsonnel.local".into(),max_volunteer_minutes:960}));Self{db,router}}
  async fn request(&self,method:&str,path:&str,session:Option<&Session>,body:Value)->(StatusCode,Value,Option<String>){let mut req=Request::builder().method(method).uri(format!("/api/v1{path}")).header("host","localhost:5173").header("origin","http://localhost:5173").header("content-type","application/json");if let Some(s)=session{req=req.header("cookie",&s.cookie).header("x-csrf-token",&s.csrf);}let response=self.router.clone().oneshot(req.body(if method=="GET"{Body::empty()}else{Body::from(body.to_string())}).unwrap()).await.unwrap();let status=response.status();let cookie=response.headers().get("set-cookie").map(|v|v.to_str().unwrap().split(';').next().unwrap().to_owned());let bytes=response.into_body().collect().await.unwrap().to_bytes();let value=serde_json::from_slice(&bytes).unwrap_or(Value::Null);(status,value,cookie)}
+ async fn request_in_workspace(&self,method:&str,path:&str,session:&Session,workspace:&str,body:Value)->(StatusCode,Value){let req=Request::builder().method(method).uri(format!("/api/v1{path}")).header("host","localhost:5173").header("origin","http://localhost:5173").header("content-type","application/json").header("cookie",&session.cookie).header("x-csrf-token",&session.csrf).header("x-workspace-id",workspace);let response=self.router.clone().oneshot(req.body(if method=="GET"{Body::empty()}else{Body::from(body.to_string())}).unwrap()).await.unwrap();let status=response.status();let bytes=response.into_body().collect().await.unwrap().to_bytes();(status,serde_json::from_slice(&bytes).unwrap_or(Value::Null))}
  async fn login(&self)->Session{let(status,b,c)=self.request("POST","/auth/dev/bootstrap",None,json!({})).await;assert_eq!(status,StatusCode::OK,"{b}");Session{cookie:c.unwrap(),csrf:b["csrf_token"].as_str().unwrap().into()}}
  async fn id(&self,email:&str)->Uuid{sqlx::query_scalar("SELECT id FROM users WHERE email=$1").bind(format!("dev.{email}@purrsonnel.local")).fetch_one(&self.db).await.unwrap()}
  async fn dept(&self,name:&str)->Uuid{sqlx::query_scalar("SELECT id FROM departments WHERE name=$1").bind(name).fetch_one(&self.db).await.unwrap()}
  async fn switch(&self,session:&Session,name:&str)->Session{let id=self.id(name).await;let(status,b,c)=self.request("POST","/auth/dev/switch",Some(session),json!({"user_id":id})).await;assert_eq!(status,StatusCode::OK,"{b}");Session{cookie:c.unwrap(),csrf:b["csrf_token"].as_str().unwrap().into()}}
  async fn submitted(&self,user:Uuid,dept:Uuid)->Uuid{sqlx::query_scalar("INSERT INTO volunteer_entries(volunteer_user_id,department_id,work_date,minutes_worked,work_description,status) VALUES($1,$2,current_date,90,'Test volunteer activity','submitted') RETURNING id").bind(user).bind(dept).fetch_one(&self.db).await.unwrap()}
+}
+
+#[sqlx::test(migrations="./migrations")]
+async fn workspace_list_is_limited_to_memberships_except_for_system_administrators(db: PgPool) {
+ let h = Harness::new(db).await;
+ let hr = h.login().await;
+ let second: Uuid = sqlx::query_scalar("INSERT INTO workspaces(name) VALUES('NYFF') RETURNING id").fetch_one(&h.db).await.unwrap();
+ let inactive: Uuid = sqlx::query_scalar("INSERT INTO workspaces(name,active) VALUES('Inactive',false) RETURNING id").fetch_one(&h.db).await.unwrap();
+ assert_eq!(h.request("GET", "/workspaces", None, Value::Null).await.0, StatusCode::UNAUTHORIZED);
+ let (status, before, _) = h.request("GET", "/workspaces", Some(&hr), Value::Null).await;
+ assert_eq!(status, StatusCode::OK);
+ assert_eq!(before.as_array().unwrap().len(), 1);
+ assert_eq!(before[0]["name"], "FWA");
+ assert_eq!(before[0]["role"], "hr");
+ sqlx::query("INSERT INTO workspace_memberships(workspace_id,user_id) VALUES($1,$2)").bind(second).bind(h.id("hr").await).execute(&h.db).await.unwrap();
+ let (_, after, _) = h.request("GET", "/workspaces", Some(&hr), Value::Null).await;
+ assert_eq!(after.as_array().unwrap().len(), 2);
+ assert!(after.as_array().unwrap().iter().any(|w| w["id"] == second.to_string() && w["role"] == "member"));
+ let sys = h.switch(&hr, "sys").await;
+ let (_, all, _) = h.request("GET", "/workspaces", Some(&sys), Value::Null).await;
+ assert_eq!(all.as_array().unwrap().len(), 2);
+ assert!(all.as_array().unwrap().iter().all(|w| w["role"] == "system" && w["id"] != inactive.to_string()));
+}
+
+#[sqlx::test(migrations="./migrations")]
+async fn only_system_administrators_can_create_workspaces(db: PgPool) {
+ let h=Harness::new(db).await;
+ let hr=h.login().await;
+ assert_eq!(h.request("POST","/workspaces",Some(&hr),json!({"name":"NYFF"})).await.0,StatusCode::FORBIDDEN);
+ let sys=h.switch(&hr,"sys").await;
+ assert_eq!(h.request("POST","/workspaces",Some(&sys),json!({"name":"  "})).await.0,StatusCode::BAD_REQUEST);
+ let (status,workspace,_)=h.request("POST","/workspaces",Some(&sys),json!({"name":"  NYFF  "})).await;
+ assert_eq!(status,StatusCode::OK,"{workspace}");
+ assert_eq!(workspace["name"],"NYFF");
+ assert_eq!(h.request("POST","/workspaces",Some(&sys),json!({"name":"nyff"})).await.0,StatusCode::CONFLICT);
+ let id:Uuid=workspace["id"].as_str().unwrap().parse().unwrap();
+ assert_eq!(sqlx::query_scalar::<_,i64>("SELECT count(*) FROM audit_events WHERE workspace_id=$1 AND action='workspace.created'").bind(id).fetch_one(&h.db).await.unwrap(),1);
+}
+
+#[sqlx::test(migrations="./migrations")]
+async fn scheduling_uses_active_workspace_for_reads_and_mutations(db: PgPool) {
+ let h = Harness::new(db).await;
+ let hr = h.login().await;
+ let second: Uuid = sqlx::query_scalar("INSERT INTO workspaces(name) VALUES('NYFF') RETURNING id").fetch_one(&h.db).await.unwrap();
+ let level: Uuid = sqlx::query_scalar("INSERT INTO personnel_levels(workspace_id,slug,label,rank) VALUES($1,'staff','Staff',10) RETURNING id").bind(second).fetch_one(&h.db).await.unwrap();
+ let department: Uuid = sqlx::query_scalar("INSERT INTO departments(workspace_id,name,slug) VALUES($1,'Gaming','gaming') RETURNING id").bind(second).fetch_one(&h.db).await.unwrap();
+ let event: Uuid = sqlx::query_scalar("INSERT INTO event_editions(workspace_id,name,year) VALUES($1,'NYFF',2027) RETURNING id").bind(second).fetch_one(&h.db).await.unwrap();
+ let hr_id = h.id("hr").await;
+ let staff_id = h.id("staff").await;
+ sqlx::query("INSERT INTO workspace_memberships(workspace_id,user_id,personnel_level_id,role) VALUES($1,$2,NULL,'hr'),($1,$3,$4,'member')").bind(second).bind(hr_id).bind(staff_id).bind(level).execute(&h.db).await.unwrap();
+ sqlx::query("INSERT INTO workspace_memberships(workspace_id,user_id,volunteer_eligible) VALUES($1,$2,true)").bind(second).bind(h.id("volunteer").await).execute(&h.db).await.unwrap();
+ let workspace = second.to_string();
+ let (status, tree)=h.request_in_workspace("GET","/organization/tree",&hr,&workspace,Value::Null).await;
+ assert_eq!(status,StatusCode::OK,"{tree}");
+ assert_eq!(tree["departments"].as_array().unwrap().len(),1);
+ assert_eq!(tree["departments"][0]["id"],department.to_string());
+ assert_eq!(tree["events"][0]["id"],event.to_string());
+ let (_, fwa_tree, _)=h.request("GET","/organization/tree",Some(&hr),Value::Null).await;
+ assert!(!fwa_tree["departments"].as_array().unwrap().iter().any(|item|item["id"]==department.to_string()));
+ let create = json!({"event_edition_id":event,"department_id":department,"title":"NYFF gaming","starts_at":"2027-01-01T10:00:00Z","ends_at":"2027-01-01T12:00:00Z","slots":2});
+ let (status, shift) = h.request_in_workspace("POST","/schedules",&hr,&workspace,create.clone()).await;
+ assert_eq!(status, StatusCode::OK, "{shift}");
+ let shift_id = shift["id"].as_str().unwrap();
+ let (_, other_shifts) = h.request_in_workspace("GET","/schedules",&hr,&workspace,Value::Null).await;
+ assert!(other_shifts.as_array().unwrap().iter().any(|entry| entry["id"] == shift_id));
+ let (_, default_shifts, _) = h.request("GET","/schedules",Some(&hr),Value::Null).await;
+ assert!(!default_shifts.as_array().unwrap().iter().any(|entry| entry["id"] == shift_id));
+ // Position reads are workspace-aware, so FWA positions do not appear here.
+ let(status,positions)=h.request_in_workspace("GET","/positions",&hr,&workspace,Value::Null).await;assert_eq!(status,StatusCode::OK);assert!(positions.as_array().unwrap().is_empty());
+ assert_eq!(h.request("POST",&format!("/schedules/{shift_id}/assignments"),Some(&hr),json!({"user_id":staff_id})).await.0,StatusCode::NOT_FOUND);
+ assert_eq!(h.request_in_workspace("POST",&format!("/schedules/{shift_id}/assignments"),&hr,&workspace,json!({"user_id":h.id("staff2").await})).await.0,StatusCode::CONFLICT);
+ assert_eq!(h.request_in_workspace("POST",&format!("/schedules/{shift_id}/assignments"),&hr,&workspace,json!({"user_id":staff_id})).await.0,StatusCode::OK);
+ let (_, staff) = h.request_in_workspace("GET",&format!("/schedules/staff?department_id={department}"),&hr,&workspace,Value::Null).await;
+ assert!(staff.as_array().unwrap().iter().any(|person| person["id"] == staff_id.to_string()));
+ let other_staff = h.id("staff2").await.to_string();
+ assert!(!staff.as_array().unwrap().iter().any(|person| person["id"] == other_staff));
+ let volunteer_base = h.login().await;
+ let volunteer = h.switch(&volunteer_base,"volunteer").await;
+ assert_eq!(h.request_in_workspace("POST",&format!("/schedules/{shift_id}/claim"),&volunteer,&workspace,json!({})).await.0,StatusCode::OK);
+ sqlx::query("UPDATE workspace_memberships SET status='inactive' WHERE workspace_id=$1 AND user_id=$2").bind(second).bind(h.id("volunteer").await).execute(&h.db).await.unwrap();
+ assert_eq!(h.request_in_workspace("GET","/schedules",&volunteer,&workspace,Value::Null).await.0,StatusCode::FORBIDDEN);
+ let first_event: Uuid = sqlx::query_scalar("SELECT id FROM event_editions WHERE workspace_id='00000000-0000-4000-8000-000000000001' LIMIT 1").fetch_one(&h.db).await.unwrap();
+ let mut wrong_event = create;
+ wrong_event["event_edition_id"] = json!(first_event);
+ assert_eq!(h.request_in_workspace("POST","/schedules",&hr,&workspace,wrong_event).await.0,StatusCode::BAD_REQUEST);
+ assert_eq!(h.request_in_workspace("GET","/schedules",&hr,"not-a-uuid",Value::Null).await.0,StatusCode::BAD_REQUEST);
+ let other = h.switch(&hr,"lead").await;
+ assert_eq!(h.request_in_workspace("GET","/schedules",&other,&workspace,Value::Null).await.0,StatusCode::FORBIDDEN);
+ let sys = h.switch(&other,"sys").await;
+ assert_eq!(h.request_in_workspace("GET","/schedules",&sys,&workspace,Value::Null).await.0,StatusCode::OK);
+}
+
+#[sqlx::test(migrations="./migrations")]
+async fn legacy_person_updates_keep_the_original_workspace_membership_in_sync(db: PgPool) {
+ let h = Harness::new(db).await;
+ let hr = h.login().await;
+ let staff = h.id("staff").await;
+ let (status, _, _) = h.request("PATCH",&format!("/users/{staff}"),Some(&hr),json!({"status":"inactive"})).await;
+ assert_eq!(status, StatusCode::OK);
+ let membership_status: String = sqlx::query_scalar("SELECT status FROM workspace_memberships WHERE user_id=$1 AND workspace_id='00000000-0000-4000-8000-000000000001'").bind(staff).fetch_one(&h.db).await.unwrap();
+ assert_eq!(membership_status,"inactive");
+ let (status, person, _) = h.request("POST","/users",Some(&hr),json!({"display_name":"Pending person"})).await;
+ assert_eq!(status,StatusCode::OK,"{person}");
+ let pending: Uuid = person["id"].as_str().unwrap().parse().unwrap();
+ let membership_status: String = sqlx::query_scalar("SELECT status FROM workspace_memberships WHERE user_id=$1 AND workspace_id='00000000-0000-4000-8000-000000000001'").bind(pending).fetch_one(&h.db).await.unwrap();
+ assert_eq!(membership_status,"pending_identity");
+}
+
+#[sqlx::test(migrations="./migrations")]
+async fn profile_status_edit_does_not_disable_a_shared_identity(db: PgPool) {
+ let h=Harness::new(db).await;let hr=h.login().await;let staff=h.id("staff").await;
+ let workspace:Uuid=sqlx::query_scalar("INSERT INTO workspaces(name) VALUES('NYFF') RETURNING id").fetch_one(&h.db).await.unwrap();
+ sqlx::query("INSERT INTO workspace_memberships(workspace_id,user_id,status) VALUES($1,$2,'active')").bind(workspace).bind(staff).execute(&h.db).await.unwrap();
+ let (status,_,_)=h.request("PATCH",&format!("/users/{staff}"),Some(&hr),json!({"status":"inactive"})).await;
+ assert_eq!(status,StatusCode::OK);
+ let identity_status:String=sqlx::query_scalar("SELECT status FROM users WHERE id=$1").bind(staff).fetch_one(&h.db).await.unwrap();assert_eq!(identity_status,"active");
+ let other_status:String=sqlx::query_scalar("SELECT status FROM workspace_memberships WHERE workspace_id=$1 AND user_id=$2").bind(workspace).bind(staff).fetch_one(&h.db).await.unwrap();assert_eq!(other_status,"active");
+ let fwa_status:String=sqlx::query_scalar("SELECT status FROM workspace_memberships WHERE workspace_id='00000000-0000-4000-8000-000000000001' AND user_id=$1").bind(staff).fetch_one(&h.db).await.unwrap();assert_eq!(fwa_status,"inactive");
+}
+
+#[sqlx::test(migrations="./migrations")]
+async fn profile_edits_are_scoped_to_the_selected_workspace(db: PgPool) {
+ let h=Harness::new(db).await;let hr=h.login().await;let actor=h.id("hr").await;let staff=h.id("staff").await;let manager=h.id("staff2").await;
+ let ws:Uuid=sqlx::query_scalar("INSERT INTO workspaces(name) VALUES('NYFF') RETURNING id").fetch_one(&h.db).await.unwrap();
+ sqlx::query("INSERT INTO workspace_memberships(workspace_id,user_id,role) VALUES($1,$2,'hr'),($1,$3,'member'),($1,$4,'member')").bind(ws).bind(actor).bind(staff).bind(manager).execute(&h.db).await.unwrap();
+ let dep:Uuid=sqlx::query_scalar("INSERT INTO departments(workspace_id,name,slug) VALUES($1,'NYFF programming','nyff-programming') RETURNING id").bind(ws).fetch_one(&h.db).await.unwrap();
+ let level:Uuid=sqlx::query_scalar("INSERT INTO personnel_levels(workspace_id,slug,label,rank) VALUES($1,'staff','Staff',100) RETURNING id").bind(ws).fetch_one(&h.db).await.unwrap();
+ let previous:Value=sqlx::query_scalar("SELECT to_jsonb(m) FROM workspace_memberships m WHERE workspace_id='00000000-0000-4000-8000-000000000001' AND user_id=$1").bind(staff).fetch_one(&h.db).await.unwrap();
+ let (status,body)=h.request_in_workspace("PATCH",&format!("/users/{staff}"),&hr,&ws.to_string(),json!({"status":"inactive","personnel_level_id":level,"department_ids":[dep],"primary_department_id":dep,"manager_id":manager})).await;
+ assert_eq!(status,StatusCode::OK,"{body}");assert_eq!(body["status"],"inactive");assert_eq!(body["primary_department_id"],dep.to_string());
+ let (status,directs)=h.request_in_workspace("GET",&format!("/users/{manager}/directs"),&hr,&ws.to_string(),Value::Null).await;assert_eq!(status,StatusCode::OK);assert!(directs.as_array().unwrap().iter().any(|person|person["id"]==staff.to_string()));
+ let (_,fwa_directs,_)=h.request("GET",&format!("/users/{manager}/directs"),Some(&hr),Value::Null).await;assert!(!fwa_directs.as_array().unwrap().iter().any(|person|person["id"]==staff.to_string()));
+ let current:Value=sqlx::query_scalar("SELECT to_jsonb(m) FROM workspace_memberships m WHERE workspace_id='00000000-0000-4000-8000-000000000001' AND user_id=$1").bind(staff).fetch_one(&h.db).await.unwrap();assert_eq!(previous,current);
+ let status:String=sqlx::query_scalar("SELECT status FROM users WHERE id=$1").bind(staff).fetch_one(&h.db).await.unwrap();assert_eq!(status,"active");
+ let fwa_dep:Uuid=sqlx::query_scalar("SELECT id FROM departments WHERE workspace_id='00000000-0000-4000-8000-000000000001' LIMIT 1").fetch_one(&h.db).await.unwrap();
+ assert_eq!(h.request_in_workspace("PATCH",&format!("/users/{staff}"),&hr,&ws.to_string(),json!({"department_ids":[fwa_dep]})).await.0,StatusCode::BAD_REQUEST);
+ sqlx::query("UPDATE workspace_memberships SET status='active' WHERE workspace_id=$1 AND user_id=$2").bind(ws).bind(staff).execute(&h.db).await.unwrap();
+ assert_eq!(h.request_in_workspace("PATCH",&format!("/users/{manager}"),&hr,&ws.to_string(),json!({"manager_id":staff})).await.0,StatusCode::BAD_REQUEST);
+}
+
+#[sqlx::test(migrations="./migrations")]
+async fn custom_profile_fields_and_search_stay_with_their_workspace(db: PgPool) {
+ let h=Harness::new(db).await;let hr=h.login().await;let actor=h.id("hr").await;let staff=h.id("staff").await;
+ let ws:Uuid=sqlx::query_scalar("INSERT INTO workspaces(name) VALUES('NYFF') RETURNING id").fetch_one(&h.db).await.unwrap();
+ sqlx::query("INSERT INTO workspace_memberships(workspace_id,user_id,role) VALUES($1,$2,'hr'),($1,$3,'member')").bind(ws).bind(actor).bind(staff).execute(&h.db).await.unwrap();
+ let definition=json!({"key":"favorite_area","label":"Favorite area","type":"text","visibility":"personnel","show_on_people_page":true});
+ let (status,first,_)=h.request("POST","/profile-fields",Some(&hr),definition.clone()).await;assert_eq!(status,StatusCode::OK,"{first}");
+ let (status,second)=h.request_in_workspace("POST","/profile-fields",&hr,&ws.to_string(),definition).await;assert_eq!(status,StatusCode::OK,"{second}");assert_ne!(first["id"],second["id"]);
+ let first_id=first["id"].as_str().unwrap();let second_id=second["id"].as_str().unwrap();
+ assert_eq!(h.request("PATCH",&format!("/users/{staff}/profile-fields"),Some(&hr),json!({"values":{(first_id):"FWA-only value"}})).await.0,StatusCode::OK);
+ assert_eq!(h.request_in_workspace("PATCH",&format!("/users/{staff}/profile-fields"),&hr,&ws.to_string(),json!({"values":{(second_id):"NYFF-only value"}})).await.0,StatusCode::OK);
+ assert_eq!(h.request_in_workspace("PATCH",&format!("/users/{staff}/profile-fields"),&hr,&ws.to_string(),json!({"values":{(first_id):"wrong workspace"}})).await.0,StatusCode::NOT_FOUND);
+ let (_,fwa,_)=h.request("GET",&format!("/users/{staff}"),Some(&hr),Value::Null).await;let (_,nyff)=h.request_in_workspace("GET",&format!("/users/{staff}"),&hr,&ws.to_string(),Value::Null).await;
+ assert_eq!(fwa["profile_fields"]["favorite_area"],"FWA-only value");assert_eq!(nyff["profile_fields"]["favorite_area"],"NYFF-only value");
+ let (_,fwa_search,_)=h.request("GET","/users?q=NYFF-only",Some(&hr),Value::Null).await;assert_eq!(fwa_search["total"],0);
+ let (_,nyff_search)=h.request_in_workspace("GET","/users?q=FWA-only",&hr,&ws.to_string(),Value::Null).await;assert_eq!(nyff_search["total"],0);
+ let (_,profile)=h.request_in_workspace("GET",&format!("/users/{staff}/profile-fields"),&hr,&ws.to_string(),Value::Null).await;assert_eq!(profile.as_array().unwrap().len(),1);assert_eq!(profile[0]["id"],second["id"]);
+ sqlx::query("INSERT INTO permission_grants(user_id,permission,scope_type) VALUES($1,'people.read_sensitive','global')").bind(actor).execute(&h.db).await.unwrap();
+ let (status,export,_)=h.request("GET",&format!("/users/{staff}/export"),Some(&hr),Value::Null).await;assert_eq!(status,StatusCode::OK,"{export}");assert!(export.to_string().contains("FWA-only value"));assert!(!export.to_string().contains("NYFF-only value"));
+}
+
+#[sqlx::test(migrations="./migrations")]
+async fn workspace_permission_settings_do_not_cross_boundaries_or_grant_system_access(db: PgPool) {
+ let h=Harness::new(db).await;let hr=h.login().await;let sys=h.switch(&hr,"sys").await;let staff=h.id("staff").await;
+ let ws:Uuid=sqlx::query_scalar("INSERT INTO workspaces(name) VALUES('NYFF') RETURNING id").fetch_one(&h.db).await.unwrap();
+ let (status,new_level)=h.request_in_workspace("POST","/levels",&sys,&ws.to_string(),json!({"label":"Lead","slug":"lead","rank":100})).await;assert_eq!(status,StatusCode::OK,"{new_level}");
+ let level:Uuid=new_level["id"].as_str().unwrap().parse().unwrap();
+ let position:Uuid=sqlx::query_scalar("INSERT INTO position_levels(workspace_id,label) VALUES($1,'Coordinator') RETURNING id").bind(ws).fetch_one(&h.db).await.unwrap();
+ assert_eq!(h.request_in_workspace("PATCH",&format!("/position-levels/{position}"),&sys,&ws.to_string(),json!({"personnel_level_id":level})).await.0,StatusCode::OK);
+ sqlx::query("INSERT INTO workspace_memberships(workspace_id,user_id,personnel_level_id) VALUES($1,$2,$3)").bind(ws).bind(staff).bind(level).execute(&h.db).await.unwrap();
+ let (status,_)=h.request_in_workspace("PUT","/permission-thresholds",&sys,&ws.to_string(),json!({"permission":"audit.read","minimum_rank":50})).await;assert_eq!(status,StatusCode::OK);
+ let allowed:bool=sqlx::query_scalar("SELECT has_workspace_permission($1,$2,'audit.read',NULL)").bind(staff).bind(ws).fetch_one(&h.db).await.unwrap();assert!(allowed);
+ assert_eq!(h.request_in_workspace("PUT","/permission-thresholds",&sys,&ws.to_string(),json!({"permission":"settings.manage","minimum_rank":1})).await.0,StatusCode::BAD_REQUEST);
+ sqlx::query("INSERT INTO workspace_permission_thresholds(workspace_id,permission,minimum_rank) VALUES($1,'settings.manage',1)").bind(ws).execute(&h.db).await.unwrap();
+ let allowed:bool=sqlx::query_scalar("SELECT has_workspace_permission($1,$2,'settings.manage',NULL)").bind(staff).bind(ws).fetch_one(&h.db).await.unwrap();assert!(!allowed);
+ sqlx::query("INSERT INTO permission_grants(workspace_id,user_id,permission,scope_type) VALUES($1,$2,'settings.manage','global')").bind(ws).bind(staff).execute(&h.db).await.unwrap();
+ let base=h.login().await;let staff_session=h.switch(&base,"staff").await;let(status,identity)=h.request_in_workspace("GET","/auth/me",&staff_session,&ws.to_string(),Value::Null).await;assert_eq!(status,StatusCode::OK);assert!(!identity["grants"].as_array().unwrap().iter().any(|grant|grant["permission"]=="settings.manage"));
+ assert_eq!(h.request_in_workspace("GET","/permission-grants",&staff_session,&ws.to_string(),Value::Null).await.0,StatusCode::FORBIDDEN);
+ let (status,grant)=h.request_in_workspace("POST","/permission-grants",&sys,&ws.to_string(),json!({"user_id":staff,"permission":"requests.send","scope_type":"global","scope_id":null})).await;assert_eq!(status,StatusCode::OK,"{grant}");
+ let (_,fwa,_)=h.request("GET","/permission-grants",Some(&sys),Value::Null).await;assert!(!fwa.to_string().contains(grant["id"].as_str().unwrap()));
+ assert_eq!(h.request("DELETE",&format!("/permission-grants/{}",grant["id"].as_str().unwrap()),Some(&sys),Value::Null).await.0,StatusCode::NOT_FOUND);
+ assert_eq!(h.request_in_workspace("DELETE",&format!("/permission-grants/{}",grant["id"].as_str().unwrap()),&sys,&ws.to_string(),Value::Null).await.0,StatusCode::OK);
+}
+
+#[sqlx::test(migrations="./migrations")]
+async fn workspace_team_management_keeps_departments_separate(db: PgPool) {
+ let h=Harness::new(db).await;let hr=h.login().await;let hr_id=h.id("hr").await;let staff=h.id("staff").await;let outsider=h.id("staff2").await;
+ let ws:Uuid=sqlx::query_scalar("INSERT INTO workspaces(name) VALUES('NYFF') RETURNING id").fetch_one(&h.db).await.unwrap();
+ sqlx::query("INSERT INTO workspace_memberships(workspace_id,user_id,role) VALUES($1,$2,'hr'),($1,$3,'member')").bind(ws).bind(hr_id).bind(staff).execute(&h.db).await.unwrap();
+ let dept:Uuid=sqlx::query_scalar("INSERT INTO departments(workspace_id,name,slug) VALUES($1,'Gaming','gaming') RETURNING id").bind(ws).fetch_one(&h.db).await.unwrap();
+ sqlx::query("INSERT INTO user_departments(workspace_id,user_id,department_id) VALUES($1,$2,$3)").bind(ws).bind(staff).bind(dept).execute(&h.db).await.unwrap();
+ assert_eq!(h.request_in_workspace("PATCH",&format!("/departments/{dept}"),&hr,&ws.to_string(),json!({"lead_user_id":outsider})).await.0,StatusCode::BAD_REQUEST);
+ assert_eq!(h.request_in_workspace("PATCH",&format!("/departments/{dept}"),&hr,&ws.to_string(),json!({"lead_user_id":staff})).await.0,StatusCode::OK);
+ let base=h.login().await;let lead=h.switch(&base,"staff").await;
+ let(status,members)=h.request_in_workspace("GET",&format!("/departments/{dept}/members"),&lead,&ws.to_string(),Value::Null).await;assert_eq!(status,StatusCode::OK);assert_eq!(members.as_array().unwrap().len(),1);
+ assert_eq!(h.request_in_workspace("PATCH",&format!("/departments/{dept}/members/{staff}"),&lead,&ws.to_string(),json!({"membership_status":"inactive"})).await.0,StatusCode::OK);
+ assert_eq!(h.request_in_workspace("GET",&format!("/departments/{dept}/members"),&lead,&ws.to_string(),Value::Null).await.0,StatusCode::FORBIDDEN);
+ assert_eq!(h.request("GET",&format!("/departments/{dept}/members"),Some(&hr),Value::Null).await.0,StatusCode::NOT_FOUND);
+ let fwa_dept=h.dept("Registration").await;assert_eq!(h.request_in_workspace("PATCH",&format!("/departments/{fwa_dept}"),&hr,&ws.to_string(),json!({"name":"Wrong"})).await.0,StatusCode::FORBIDDEN);
+}
+
+#[sqlx::test(migrations="./migrations")]
+async fn selected_bulk_profile_updates_are_scoped_and_validated(db: PgPool) {
+ let h=Harness::new(db).await; let hr=h.login().await; let person=h.id("staff").await;
+ let (status,field,_)=h.request("POST","/profile-fields",Some(&hr),json!({"key":"bulk_choice","label":"Bulk choice","type":"single_select","choices":["A","B"],"visibility":"personnel"})).await; assert_eq!(status,StatusCode::OK,"{field}");
+ let operation=json!({"field":"profile_field","field_id":field["id"],"value":"B"});
+ let (status,preview,_)=h.request("POST","/bulk-changes/preview",Some(&hr),json!({"user_ids":[person],"operation":operation})).await; assert_eq!(status,StatusCode::OK,"{preview}"); assert_eq!(preview["count"],1);
+ let(status,result,_)=h.request("POST","/bulk-changes/execute",Some(&hr),json!({"preview_id":preview["id"],"confirmed":true})).await; assert_eq!(status,StatusCode::OK,"{result}"); assert_eq!(result["results"][0]["status"],"updated");
+ let value:Value=sqlx::query_scalar("SELECT value_json FROM profile_field_values WHERE user_id=$1 AND definition_id=$2").bind(person).bind(Uuid::parse_str(field["id"].as_str().unwrap()).unwrap()).fetch_one(&h.db).await.unwrap(); assert_eq!(value,"B");
+ let(status,_,_)=h.request("POST","/bulk-changes/preview",Some(&hr),json!({"user_ids":[person],"operation":{"field":"profile_field","field_id":field["id"],"value":"invalid"}})).await; assert_eq!(status,StatusCode::BAD_REQUEST);
+ let(status,_,_)=h.request("POST","/bulk-changes/preview",Some(&hr),json!({"user_ids":[person,person],"operation":operation})).await; assert_eq!(status,StatusCode::BAD_REQUEST);
+ let(status,_,_)=h.request("POST","/bulk-changes/preview",Some(&hr),json!({"user_ids":[Uuid::new_v4()],"operation":operation})).await; assert_eq!(status,StatusCode::NOT_FOUND);
+}
+
+#[sqlx::test(migrations="./migrations")]
+async fn workspace_lists_and_bulk_actions_keep_shared_people_separate(db: PgPool) {
+ let h=Harness::new(db).await;let hr=h.login().await;let actor=h.id("hr").await;let staff=h.id("staff").await;
+ let ws:Uuid=sqlx::query_scalar("INSERT INTO workspaces(name) VALUES('NYFF') RETURNING id").fetch_one(&h.db).await.unwrap();
+ sqlx::query("INSERT INTO workspace_memberships(workspace_id,user_id,role) VALUES($1,$2,'hr'),($1,$3,'member')").bind(ws).bind(actor).bind(staff).execute(&h.db).await.unwrap();
+ let name:String=sqlx::query_scalar("SELECT display_name FROM users WHERE id=$1").bind(staff).fetch_one(&h.db).await.unwrap();
+ let filter=json!({"op":"eq","field":"display_name","value":name});
+ let(status,list)=h.request_in_workspace("POST","/saved-lists",&hr,&ws.to_string(),json!({"name":"NYFF people","filter_ast_json":filter})).await;assert_eq!(status,StatusCode::OK,"{list}");let list_id=list["id"].as_str().unwrap();
+ assert_eq!(h.request("GET",&format!("/saved-lists/{list_id}"),Some(&hr),Value::Null).await.0,StatusCode::NOT_FOUND);
+ let(status,run)=h.request_in_workspace("POST",&format!("/saved-lists/{list_id}/run"),&hr,&ws.to_string(),json!({})).await;assert_eq!(status,StatusCode::OK);assert_eq!(run["total"],1);
+ let(status,preview)=h.request_in_workspace("POST","/bulk-changes/preview",&hr,&ws.to_string(),json!({"filter":filter,"operation":{"field":"status","value":"inactive"}})).await;assert_eq!(status,StatusCode::OK,"{preview}");assert_eq!(preview["count"],1);
+ assert_eq!(h.request("POST","/bulk-changes/execute",Some(&hr),json!({"preview_id":preview["id"],"confirmed":true})).await.0,StatusCode::NOT_FOUND);
+ let(status,result)=h.request_in_workspace("POST","/bulk-changes/execute",&hr,&ws.to_string(),json!({"preview_id":preview["id"],"confirmed":true})).await;assert_eq!(status,StatusCode::OK,"{result}");assert_eq!(result["status"],"completed");
+ let statuses:Vec<String>=sqlx::query_scalar("SELECT status FROM workspace_memberships WHERE user_id=$1 AND workspace_id='00000000-0000-4000-8000-000000000001'").bind(staff).fetch_all(&h.db).await.unwrap();assert_eq!(statuses,vec!["active"]);
+ let identity:String=sqlx::query_scalar("SELECT status FROM users WHERE id=$1").bind(staff).fetch_one(&h.db).await.unwrap();assert_eq!(identity,"active");
+ let nyff:String=sqlx::query_scalar("SELECT status FROM workspace_memberships WHERE user_id=$1 AND workspace_id=$2").bind(staff).bind(ws).fetch_one(&h.db).await.unwrap();assert_eq!(nyff,"inactive");
+ let(_,preview)=h.request_in_workspace("POST","/bulk-changes/preview",&hr,&ws.to_string(),json!({"filter":filter,"operation":{"field":"status","value":"active"}})).await;
+ sqlx::query("UPDATE workspace_memberships SET status='former' WHERE workspace_id=$1 AND user_id=$2").bind(ws).bind(staff).execute(&h.db).await.unwrap();
+ let(_,result)=h.request_in_workspace("POST","/bulk-changes/execute",&hr,&ws.to_string(),json!({"preview_id":preview["id"],"confirmed":true})).await;assert_eq!(result["status"],"partially_failed");assert_eq!(result["results"][0]["status"],"conflict");
+ let(_,fwa_preview,_)=h.request("POST","/bulk-changes/preview",Some(&hr),json!({"filter":filter,"operation":{"field":"status","value":"inactive"}})).await;
+ let(status,result,_)=h.request("POST","/bulk-changes/execute",Some(&hr),json!({"preview_id":fwa_preview["id"],"confirmed":true})).await;assert_eq!(status,StatusCode::OK,"{result}");assert_eq!(result["status"],"completed");
+ let nyff:String=sqlx::query_scalar("SELECT status FROM workspace_memberships WHERE user_id=$1 AND workspace_id=$2").bind(staff).bind(ws).fetch_one(&h.db).await.unwrap();assert_eq!(nyff,"former");
+ let identity:String=sqlx::query_scalar("SELECT status FROM users WHERE id=$1").bind(staff).fetch_one(&h.db).await.unwrap();assert_eq!(identity,"active");
+}
+
+#[sqlx::test(migrations="./migrations")]
+async fn legacy_volunteer_views_and_approvals_do_not_reach_other_workspaces(db:PgPool){
+ let h=Harness::new(db).await;let hr=h.login().await;let person=h.id("volunteer").await;
+ let ws:Uuid=sqlx::query_scalar("INSERT INTO workspaces(name) VALUES('NYFF') RETURNING id").fetch_one(&h.db).await.unwrap();
+ let dept:Uuid=sqlx::query_scalar("INSERT INTO departments(workspace_id,name,slug) VALUES($1,'NYFF-only gaming','nyff-gaming') RETURNING id").bind(ws).fetch_one(&h.db).await.unwrap();
+ sqlx::query("INSERT INTO workspace_memberships(workspace_id,user_id,volunteer_eligible) VALUES($1,$2,true)").bind(ws).bind(person).execute(&h.db).await.unwrap();
+ let entry:Uuid=sqlx::query_scalar("INSERT INTO volunteer_entries(workspace_id,volunteer_user_id,department_id,work_date,minutes_worked,work_description,status,submitted_at) VALUES($1,$2,$3,current_date,60,'NYFF-only work','submitted',now()) RETURNING id").bind(ws).bind(person).bind(dept).fetch_one(&h.db).await.unwrap();
+ let(_,entries,_)=h.request("GET","/volunteer/entries",Some(&hr),Value::Null).await;assert!(!entries.to_string().contains(&entry.to_string()));
+ assert_eq!(h.request("GET",&format!("/volunteer/entries/{entry}"),Some(&hr),Value::Null).await.0,StatusCode::NOT_FOUND);
+ assert_eq!(h.request("POST","/volunteer/manual-decisions",Some(&hr),json!({"entry_id":entry,"decision":"approve","note":"","idempotency_key":Uuid::new_v4()})).await.0,StatusCode::NOT_FOUND);
+ let volunteer=h.switch(&hr,"volunteer").await;assert_eq!(h.request("POST",&format!("/volunteer/entries/{entry}/approval-qr"),Some(&volunteer),json!({})).await.0,StatusCode::NOT_FOUND);
+}
+
+#[sqlx::test(migrations="./migrations")]
+async fn volunteer_hours_and_qr_approvals_stay_with_their_workspace(db:PgPool){
+ let h=Harness::new(db).await;let hr=h.login().await;let actor=h.id("hr").await;let volunteer_id=h.id("volunteer").await;let staff_id=h.id("staff").await;
+ let ws:Uuid=sqlx::query_scalar("INSERT INTO workspaces(name) VALUES('NYFF') RETURNING id").fetch_one(&h.db).await.unwrap();
+ let level:Uuid=sqlx::query_scalar("INSERT INTO personnel_levels(workspace_id,slug,label,rank) VALUES($1,'staff','Staff',10) RETURNING id").bind(ws).fetch_one(&h.db).await.unwrap();
+ let dept:Uuid=sqlx::query_scalar("INSERT INTO departments(workspace_id,name,slug) VALUES($1,'NYFF gaming','gaming') RETURNING id").bind(ws).fetch_one(&h.db).await.unwrap();
+ sqlx::query("INSERT INTO workspace_memberships(workspace_id,user_id,role,volunteer_eligible,personnel_level_id) VALUES($1,$2,'hr',false,NULL),($1,$3,'member',true,NULL),($1,$4,'member',false,$5)").bind(ws).bind(actor).bind(volunteer_id).bind(staff_id).bind(level).execute(&h.db).await.unwrap();
+ sqlx::query("INSERT INTO permission_grants(workspace_id,user_id,permission,scope_type) VALUES($1,$2,'volunteer.time.submit','global'),($1,$3,'volunteer.time.submit','global')").bind(ws).bind(volunteer_id).bind(staff_id).execute(&h.db).await.unwrap();
+ let base=h.login().await;let volunteer=h.switch(&base,"volunteer").await;let base=h.login().await;let staff=h.switch(&base,"staff").await;
+ let body=json!({"department_id":dept,"work_date":chrono::Utc::now().date_naive(),"minutes_worked":90,"work_description":"Helped in gaming"});
+ assert_eq!(h.request_in_workspace("POST","/volunteer/entries",&staff,&ws.to_string(),body.clone()).await.0,StatusCode::BAD_REQUEST);
+ let(status,created)=h.request_in_workspace("POST","/volunteer/entries",&volunteer,&ws.to_string(),body).await;assert_eq!(status,StatusCode::OK,"{created}");let id=created["id"].as_str().unwrap();
+ assert_eq!(h.request("GET",&format!("/volunteer/entries/{id}"),Some(&volunteer),Value::Null).await.0,StatusCode::NOT_FOUND);
+ assert_eq!(h.request_in_workspace("POST",&format!("/volunteer/entries/{id}/submit"),&volunteer,&ws.to_string(),json!({})).await.0,StatusCode::OK);
+ let(status,qr)=h.request_in_workspace("POST",&format!("/volunteer/entries/{id}/approval-qr"),&volunteer,&ws.to_string(),json!({})).await;assert_eq!(status,StatusCode::OK,"{qr}");
+ let url=reqwest::Url::parse(qr["url"].as_str().unwrap()).unwrap();let token=url.query_pairs().find(|(key,_)|key=="t").unwrap().1.into_owned();assert_eq!(url.query_pairs().find(|(key,_)|key=="workspace").unwrap().1,ws.to_string());
+ assert_eq!(h.request("GET",&format!("/volunteer/approval-preview?token={token}"),Some(&staff),Value::Null).await.0,StatusCode::CONFLICT);
+ assert_eq!(h.request_in_workspace("GET",&format!("/volunteer/approval-preview?token={token}"),&staff,&ws.to_string(),Value::Null).await.0,StatusCode::OK);
+ assert_eq!(h.request_in_workspace("GET",&format!("/volunteer/approval-preview?token={token}"),&volunteer,&ws.to_string(),Value::Null).await.0,StatusCode::FORBIDDEN);
+ let decision=json!({"token":token,"decision":"approve","note":"","idempotency_key":Uuid::new_v4()});
+ sqlx::query("UPDATE workspace_memberships SET status='inactive' WHERE workspace_id=$1 AND user_id=$2").bind(ws).bind(staff_id).execute(&h.db).await.unwrap();
+ assert_eq!(h.request_in_workspace("POST","/volunteer/approval-decisions",&staff,&ws.to_string(),decision.clone()).await.0,StatusCode::FORBIDDEN);
+ sqlx::query("UPDATE workspace_memberships SET status='active' WHERE workspace_id=$1 AND user_id=$2").bind(ws).bind(staff_id).execute(&h.db).await.unwrap();
+ assert_eq!(h.request_in_workspace("POST","/volunteer/approval-decisions",&staff,&ws.to_string(),decision.clone()).await.0,StatusCode::OK);
+ let(status,replay)=h.request_in_workspace("POST","/volunteer/approval-decisions",&staff,&ws.to_string(),decision).await;assert_eq!(status,StatusCode::OK);assert_eq!(replay["replayed"],true);
+ let(_,nyff)=h.request_in_workspace("GET","/volunteer/reports/hours",&hr,&ws.to_string(),Value::Null).await;assert!(nyff.to_string().contains("NYFF gaming"));
+ let(_,fwa,_)=h.request("GET","/volunteer/reports/hours",Some(&hr),Value::Null).await;assert!(!fwa.to_string().contains("NYFF gaming"));
+ let audit:Uuid=sqlx::query_scalar("SELECT workspace_id FROM audit_events WHERE action='volunteer.approved' AND resource_id=$1::uuid ORDER BY created_at DESC LIMIT 1").bind(id).fetch_one(&h.db).await.unwrap();assert_eq!(audit,ws);
+ assert_eq!(h.request_in_workspace("POST",&format!("/volunteer/entries/{id}/reopen"),&hr,&ws.to_string(),json!({"reason":"Correct the duration"})).await.0,StatusCode::OK);
+ let correction=json!({"department_id":dept,"work_date":chrono::Utc::now().date_naive(),"minutes_worked":120,"work_description":"Helped at the gaming desk"});
+ assert_eq!(h.request_in_workspace("PATCH",&format!("/volunteer/entries/{id}"),&volunteer,&ws.to_string(),correction).await.0,StatusCode::OK);
+ assert_eq!(h.request_in_workspace("POST",&format!("/volunteer/entries/{id}/submit"),&volunteer,&ws.to_string(),json!({})).await.0,StatusCode::OK);
+ let manual=json!({"entry_id":id,"decision":"approve","note":"","idempotency_key":Uuid::new_v4()});
+ assert_eq!(h.request_in_workspace("POST","/volunteer/manual-decisions",&staff,&ws.to_string(),manual.clone()).await.0,StatusCode::OK);
+ let(status,replay)=h.request_in_workspace("POST","/volunteer/manual-decisions",&staff,&ws.to_string(),manual).await;assert_eq!(status,StatusCode::OK);assert_eq!(replay["replayed"],true);
+ let adjustments:i64=sqlx::query_scalar("SELECT count(*) FROM volunteer_adjustments WHERE entry_id=$1::uuid").bind(id).fetch_one(&h.db).await.unwrap();assert_eq!(adjustments,1);
+}
+
+#[sqlx::test(migrations="./migrations")]
+async fn service_years_follow_active_team_membership_in_each_workspace(db:PgPool){
+ let h=Harness::new(db).await;let hr=h.login().await;let actor=h.id("hr").await;let person=h.id("staff").await;
+ let ws:Uuid=sqlx::query_scalar("INSERT INTO workspaces(name) VALUES('NYFF') RETURNING id").fetch_one(&h.db).await.unwrap();
+ let dept:Uuid=sqlx::query_scalar("INSERT INTO departments(workspace_id,name,slug) VALUES($1,'NYFF gaming','gaming') RETURNING id").bind(ws).fetch_one(&h.db).await.unwrap();
+ sqlx::query("INSERT INTO workspace_memberships(workspace_id,user_id,role) VALUES($1,$2,'hr'),($1,$3,'member')").bind(ws).bind(actor).bind(person).execute(&h.db).await.unwrap();
+ sqlx::query("INSERT INTO user_departments(workspace_id,user_id,department_id,membership_status) VALUES($1,$2,$3,'inactive')").bind(ws).bind(person).bind(dept).execute(&h.db).await.unwrap();
+ let path=format!("/users/{person}/service-years/2025");
+ assert_eq!(h.request_in_workspace("PUT",&path,&hr,&ws.to_string(),json!({"verification_status":"verified"})).await.0,StatusCode::BAD_REQUEST);
+ sqlx::query("UPDATE user_departments SET membership_status='active' WHERE workspace_id=$1 AND user_id=$2 AND department_id=$3").bind(ws).bind(person).bind(dept).execute(&h.db).await.unwrap();
+ assert_eq!(h.request_in_workspace("PUT",&path,&hr,&ws.to_string(),json!({"verification_status":"verified"})).await.0,StatusCode::OK);
+ let(_,nyff)=h.request_in_workspace("GET",&format!("/users/{person}"),&hr,&ws.to_string(),Value::Null).await;assert_eq!(nyff["service_years"],json!([2025]));
+ let(_,fwa,_)=h.request("GET",&format!("/users/{person}"),Some(&hr),Value::Null).await;assert_eq!(fwa["service_years"],json!([2021,2023,2025]));
+ let(_,filtered)=h.request_in_workspace("GET","/users?year=2021",&hr,&ws.to_string(),Value::Null).await;assert!(!filtered["items"].as_array().unwrap().iter().any(|item|item["id"]==person.to_string()));
+ assert_eq!(h.request_in_workspace("DELETE",&path,&hr,&ws.to_string(),Value::Null).await.0,StatusCode::OK);
+ let count:i64=sqlx::query_scalar("SELECT count(*) FROM user_service_years WHERE user_id=$1 AND year=2025 AND workspace_id='00000000-0000-4000-8000-000000000001'").bind(person).fetch_one(&h.db).await.unwrap();assert_eq!(count,1);
+}
+
+#[sqlx::test(migrations="./migrations")]
+async fn policies_and_signatures_are_scoped_to_the_selected_workspace(db: PgPool) {
+ let h=Harness::new(db).await;
+ let hr=h.login().await;
+ let second:Uuid=sqlx::query_scalar("INSERT INTO workspaces(name) VALUES('NYFF') RETURNING id").fetch_one(&h.db).await.unwrap();
+ let hr_id=h.id("hr").await;
+ sqlx::query("INSERT INTO workspace_memberships(workspace_id,user_id,role) VALUES($1,$2,'hr')").bind(second).bind(hr_id).execute(&h.db).await.unwrap();
+ let workspace=second.to_string();
+ let fields=json!([{"key":"comment","label":"Comment","type":"text","required":false}]);
+ let (status, created)=h.request_in_workspace("POST","/terms",&hr,&workspace,json!({"title":"NYFF-only policy","audience":"all","body_markdown":"Read this policy","fields":fields})).await;
+ assert_eq!(status,StatusCode::OK,"{created}");
+ let term=created["id"].as_str().unwrap();
+ let version=created["version_id"].as_str().unwrap();
+ assert_eq!(h.request("POST",&format!("/terms/{term}/publish"),Some(&hr),json!({"version_id":version})).await.0,StatusCode::NOT_FOUND);
+ assert_eq!(h.request_in_workspace("POST",&format!("/terms/{term}/publish"),&hr,&workspace,json!({"version_id":version})).await.0,StatusCode::OK);
+ let (status,draft)=h.request_in_workspace("POST",&format!("/terms/{term}/versions"),&hr,&workspace,json!({"body_markdown":"Updated policy"})).await;
+ assert_eq!(status,StatusCode::OK,"{draft}");
+ let draft_id:Uuid=draft["id"].as_str().unwrap().parse().unwrap();
+ let draft_fields:Value=sqlx::query_scalar("SELECT form_schema_json FROM term_versions WHERE id=$1").bind(draft_id).fetch_one(&h.db).await.unwrap();
+ assert_eq!(draft_fields[0]["key"],"comment");
+ let (_, scoped)=h.request_in_workspace("GET","/terms",&hr,&workspace,Value::Null).await;
+ assert_eq!(scoped.as_array().unwrap().len(),1);
+ assert_eq!(scoped[0]["id"],term);
+ let (_, default, _)=h.request("GET","/terms",Some(&hr),Value::Null).await;
+ assert!(!default.as_array().unwrap().iter().any(|p|p["id"]==term));
+ let (_, applicable)=h.request_in_workspace("GET","/terms/applicable",&hr,&workspace,Value::Null).await;
+ assert_eq!(applicable.as_array().unwrap().len(),1);
+ let signature=json!({"typed_name":"Juniper Fox","consent":true,"answers":{},"signature_svg":"<svg><path d=\"M 0,0 L 1,1\"/></svg>"});
+ assert_eq!(h.request("POST",&format!("/term-versions/{version}/sign"),Some(&hr),signature.clone()).await.0,StatusCode::NOT_FOUND);
+ assert_eq!(h.request_in_workspace("POST",&format!("/term-versions/{version}/sign"),&hr,&workspace,signature).await.0,StatusCode::OK);
+ let (_, compliance)=h.request_in_workspace("GET","/terms/compliance",&hr,&workspace,Value::Null).await;
+ assert_eq!(compliance.as_array().unwrap().len(),1);
+ assert_eq!(compliance[0]["user_id"],hr_id.to_string());
+ let (_, export, _)=h.request("GET",&format!("/users/{hr_id}/export"),Some(&hr),Value::Null).await;
+ assert!(!export.to_string().contains("NYFF-only policy"));
+ let (_, audit, _)=h.request("GET","/audit-events",Some(&hr),Value::Null).await;
+ assert!(!audit.as_array().unwrap().iter().any(|entry|entry["resource_id"]==term));
+ let (_, default_dashboard, _)=h.request("GET","/dashboard",Some(&hr),Value::Null).await;
+ assert_eq!(default_dashboard["counts"]["pending_terms"],json!(1));
+ let (status,nyff_dashboard)=h.request_in_workspace("GET","/dashboard",&hr,&workspace,Value::Null).await;
+ assert_eq!(status,StatusCode::OK,"{nyff_dashboard}");assert_eq!(nyff_dashboard["counts"]["pending_terms"],json!(0));assert_eq!(nyff_dashboard["counts"]["people"],json!(1));
+ let (_,nyff_audit)=h.request_in_workspace("GET","/audit-events",&hr,&workspace,Value::Null).await;
+ assert!(nyff_audit.as_array().unwrap().iter().any(|entry|entry["resource_id"]==term));
+ let other=h.switch(&hr,"staff").await;
+ assert_eq!(h.request_in_workspace("GET","/terms/applicable",&other,&workspace,Value::Null).await.0,StatusCode::FORBIDDEN);
+}
+
+#[sqlx::test(migrations="./migrations")]
+async fn workspace_copy_and_sharing_api_require_hr_in_both_workspaces(db: PgPool) {
+ let h=Harness::new(db).await;
+ let hr=h.login().await;
+ let first=Uuid::parse_str("00000000-0000-4000-8000-000000000001").unwrap();
+ let second:Uuid=sqlx::query_scalar("INSERT INTO workspaces(name) VALUES('NYFF') RETURNING id").fetch_one(&h.db).await.unwrap();
+ let hr_id=h.id("hr").await;
+ let person=h.id("staff").await;
+ sqlx::query("INSERT INTO workspace_memberships(workspace_id,user_id,role) VALUES($1,$2,'member')").bind(second).bind(hr_id).execute(&h.db).await.unwrap();
+ let (term,version):(Uuid,Uuid)=sqlx::query_as("SELECT t.id,v.id FROM terms t JOIN term_versions v ON v.term_id=t.id LIMIT 1").fetch_one(&h.db).await.unwrap();
+ let policy_path=format!("/workspaces/{second}/policies/copy");
+ let policy=json!({"source_workspace_id":first,"term_id":term,"version_id":version});
+ assert_eq!(h.request("POST",&policy_path,Some(&hr),policy.clone()).await.0,StatusCode::FORBIDDEN);
+ sqlx::query("UPDATE workspace_memberships SET role='hr' WHERE workspace_id=$1 AND user_id=$2").bind(second).bind(hr_id).execute(&h.db).await.unwrap();
+ let old_event:Uuid=sqlx::query_scalar("INSERT INTO event_editions(name,year,active) VALUES('Previous FWA',2020,false) RETURNING id").fetch_one(&h.db).await.unwrap();
+ let (status,events,_)=h.request("GET",&format!("/workspaces/{first}/events"),Some(&hr),Value::Null).await;
+ assert_eq!(status,StatusCode::OK);assert!(events.as_array().unwrap().iter().any(|event|event["id"]==old_event.to_string()));
+ let (status,copied,_)=h.request("POST",&policy_path,Some(&hr),policy).await;
+ assert_eq!(status,StatusCode::OK,"{copied}");
+ let new_term:Uuid=copied["id"].as_str().unwrap().parse().unwrap();
+ let unpublished:bool=sqlx::query_scalar("SELECT v.published_at IS NULL FROM term_versions v JOIN terms t ON t.id=v.term_id WHERE t.id=$1 AND t.workspace_id=$2").bind(new_term).bind(second).fetch_one(&h.db).await.unwrap();
+ assert!(unpublished);
+ let share_path=format!("/workspaces/{second}/people/share");
+ let share=json!({"source_workspace_id":first,"user_id":person});
+ assert_eq!(h.request("POST",&share_path,Some(&hr),share.clone()).await.1["added"],true);
+ assert_eq!(h.request("POST",&share_path,Some(&hr),share).await.1["added"],false);
+ let role_path=format!("/workspaces/{second}/members/{person}/role");
+ assert_eq!(h.request("PUT",&role_path,Some(&hr),json!({"role":"sys"})).await.0,StatusCode::BAD_REQUEST);
+ assert_eq!(h.request("PUT",&role_path,Some(&hr),json!({"role":"hr"})).await.0,StatusCode::OK);
+ let source_event:Uuid=sqlx::query_scalar("SELECT id FROM event_editions WHERE active LIMIT 1").fetch_one(&h.db).await.unwrap();
+ let source_dept=h.dept("Registration").await;
+ let target_event:Uuid=sqlx::query_scalar("INSERT INTO event_editions(workspace_id,name,year) VALUES($1,'NYFF',2027) RETURNING id").bind(second).fetch_one(&h.db).await.unwrap();
+ let target_dept:Uuid=sqlx::query_scalar("INSERT INTO departments(workspace_id,name,slug) VALUES($1,'Gaming','gaming') RETURNING id").bind(second).fetch_one(&h.db).await.unwrap();
+ sqlx::query("INSERT INTO event_shifts(event_edition_id,department_id,title,starts_at,ends_at,slots,created_by_user_id) VALUES($1,$2,'Welcome',now(),now()+interval '1 hour',2,$3)").bind(source_event).bind(source_dept).bind(hr_id).execute(&h.db).await.unwrap();
+ let path=format!("/workspaces/{second}/schedules/copy");
+ let mut mapping=serde_json::Map::new();mapping.insert(source_dept.to_string(),target_dept.to_string().into());
+ let (status,copy,_)=h.request("POST",&path,Some(&hr),json!({"source_workspace_id":first,"source_event_id":source_event,"target_event_id":target_event,"department_map":mapping})).await;
+ assert_eq!(status,StatusCode::OK,"{copy}");assert_eq!(copy["shifts"],1);
+ let lead=h.switch(&hr,"lead").await;
+ assert_eq!(h.request("POST",&share_path,Some(&lead),json!({"source_workspace_id":first,"user_id":h.id("staff2").await})).await.0,StatusCode::FORBIDDEN);
+ assert_eq!(h.request("GET",&format!("/workspaces/{first}/events"),Some(&lead),Value::Null).await.0,StatusCode::FORBIDDEN);
+}
+
+#[sqlx::test(migrations="./migrations")]
+async fn workspace_membership_management_preserves_other_workspace_data(db: PgPool) {
+ let h=Harness::new(db).await;
+ let hr=h.login().await;
+ let workspace:Uuid=sqlx::query_scalar("INSERT INTO workspaces(name) VALUES('NYFF') RETURNING id").fetch_one(&h.db).await.unwrap();
+ let hr_id=h.id("hr").await;
+ let person=h.id("staff").await;
+ sqlx::query("INSERT INTO workspace_memberships(workspace_id,user_id,role) VALUES($1,$2,'hr'),($1,$3,'member')").bind(workspace).bind(hr_id).bind(person).execute(&h.db).await.unwrap();
+ let dept:Uuid=sqlx::query_scalar("INSERT INTO departments(workspace_id,name,slug) VALUES($1,'Gaming','gaming') RETURNING id").bind(workspace).fetch_one(&h.db).await.unwrap();
+ let level:Uuid=sqlx::query_scalar("INSERT INTO personnel_levels(workspace_id,slug,label,rank) VALUES($1,'staff','Staff',10) RETURNING id").bind(workspace).fetch_one(&h.db).await.unwrap();
+ let original_dept=h.dept("Registration").await;
+ let path=format!("/workspaces/{workspace}/members/{person}");
+ let (status,members,_)=h.request("GET",&format!("/workspaces/{workspace}/members"),Some(&hr),Value::Null).await;
+ assert_eq!(status,StatusCode::OK);assert_eq!(members.as_array().unwrap().len(),2);
+ assert_eq!(h.request("PUT",&path,Some(&hr),json!({"status":"active","personnel_level_id":level,"volunteer_eligible":true})).await.0,StatusCode::BAD_REQUEST);
+ let original_level:Uuid=sqlx::query_scalar("SELECT personnel_level_id FROM users WHERE id=$1").bind(person).fetch_one(&h.db).await.unwrap();
+ assert_eq!(h.request("PUT",&path,Some(&hr),json!({"status":"active","personnel_level_id":original_level,"volunteer_eligible":false})).await.0,StatusCode::BAD_REQUEST);
+ assert_eq!(h.request("PUT",&path,Some(&hr),json!({"status":"inactive","personnel_level_id":level,"volunteer_eligible":false})).await.0,StatusCode::OK);
+ let departments_path=format!("{path}/departments");
+ assert_eq!(h.request("PUT",&departments_path,Some(&hr),json!({"department_ids":[original_dept],"primary_department_id":original_dept})).await.0,StatusCode::BAD_REQUEST);
+ assert_eq!(h.request("PUT",&departments_path,Some(&hr),json!({"department_ids":[dept,dept],"primary_department_id":dept})).await.0,StatusCode::BAD_REQUEST);
+ let (status,body,_)=h.request("PUT",&departments_path,Some(&hr),json!({"department_ids":[dept],"primary_department_id":dept})).await;
+ assert_eq!(status,StatusCode::OK,"{body}");
+ let state:(String,Option<Uuid>,Option<Uuid>)=sqlx::query_as("SELECT status,personnel_level_id,primary_department_id FROM workspace_memberships WHERE workspace_id=$1 AND user_id=$2").bind(workspace).bind(person).fetch_one(&h.db).await.unwrap();
+ assert_eq!(state,("inactive".into(),Some(level),Some(dept)));
+ let other:(String,Option<Uuid>,Option<Uuid>)=sqlx::query_as("SELECT status,personnel_level_id,primary_department_id FROM workspace_memberships WHERE workspace_id='00000000-0000-4000-8000-000000000001' AND user_id=$1").bind(person).fetch_one(&h.db).await.unwrap();
+ assert_eq!(other,("active".into(),Some(original_level),Some(original_dept)));
+ let lead=h.switch(&hr,"lead").await;
+ assert_eq!(h.request("GET",&format!("/workspaces/{workspace}/members"),Some(&lead),Value::Null).await.0,StatusCode::FORBIDDEN);
+}
+
+#[sqlx::test(migrations="./migrations")]
+async fn hr_creates_a_pending_person_only_in_the_selected_workspace(db: PgPool) {
+ let h=Harness::new(db).await;let hr=h.login().await;
+ let workspace:Uuid=sqlx::query_scalar("INSERT INTO workspaces(name) VALUES('NYFF') RETURNING id").fetch_one(&h.db).await.unwrap();
+ sqlx::query("INSERT INTO workspace_memberships(workspace_id,user_id,role) VALUES($1,$2,'hr')").bind(workspace).bind(h.id("hr").await).execute(&h.db).await.unwrap();
+ let path=format!("/workspaces/{workspace}/people");
+ assert_eq!(h.request("POST",&path,Some(&hr),json!({"display_name":"New Person","email":"invalid"})).await.0,StatusCode::BAD_REQUEST);
+ let (status,created,_)=h.request("POST",&path,Some(&hr),json!({"display_name":"New Person","email":"new@example.invalid"})).await;
+ assert_eq!(status,StatusCode::OK,"{created}");assert_eq!(created["status"],"pending_identity");
+ let id:Uuid=created["id"].as_str().unwrap().parse().unwrap();
+ let memberships:Vec<(Uuid,String)>=sqlx::query_as("SELECT workspace_id,status FROM workspace_memberships WHERE user_id=$1").bind(id).fetch_all(&h.db).await.unwrap();
+ assert_eq!(memberships,vec![(workspace,"pending_identity".into())]);
+ assert_eq!(h.request("POST",&path,Some(&hr),json!({"display_name":"Duplicate","email":"new@example.invalid"})).await.0,StatusCode::CONFLICT);
+ let (_,fwa,_)=h.request("GET","/users?q=New%20Person",Some(&hr),Value::Null).await;assert_eq!(fwa["total"],0);
+ let (_,nyff)=h.request_in_workspace("GET","/users?q=New%20Person",&hr,&workspace.to_string(),Value::Null).await;assert_eq!(nyff["total"],1);
+ let lead=h.switch(&hr,"lead").await;
+ assert_eq!(h.request("POST",&path,Some(&lead),json!({"display_name":"No Access"})).await.0,StatusCode::FORBIDDEN);
+}
+
+#[sqlx::test(migrations="./migrations")]
+async fn people_directory_uses_membership_status_level_and_departments_in_each_workspace(db: PgPool) {
+ let h=Harness::new(db).await;let hr=h.login().await;
+ let workspace:Uuid=sqlx::query_scalar("INSERT INTO workspaces(name) VALUES('NYFF') RETURNING id").fetch_one(&h.db).await.unwrap();
+ let hr_id=h.id("hr").await;let shared=h.id("staff").await;
+ let level:Uuid=sqlx::query_scalar("INSERT INTO personnel_levels(workspace_id,slug,label,rank) VALUES($1,'lead','NYFF Lead',20) RETURNING id").bind(workspace).fetch_one(&h.db).await.unwrap();
+ let dept:Uuid=sqlx::query_scalar("INSERT INTO departments(workspace_id,name,slug) VALUES($1,'NYFF Gaming','nyff-gaming') RETURNING id").bind(workspace).fetch_one(&h.db).await.unwrap();
+ let other:Uuid=sqlx::query_scalar("INSERT INTO users(display_name,status) VALUES('NYFF Only','active') RETURNING id").fetch_one(&h.db).await.unwrap();
+ sqlx::query("INSERT INTO workspace_memberships(workspace_id,user_id,role,status,personnel_level_id,primary_department_id) VALUES($1,$2,'hr','active',NULL,NULL),($1,$3,'member','inactive',$4,$5),($1,$6,'member','active',NULL,NULL)").bind(workspace).bind(hr_id).bind(shared).bind(level).bind(dept).bind(other).execute(&h.db).await.unwrap();
+ sqlx::query("INSERT INTO permission_grants(workspace_id,user_id,permission,scope_type) VALUES($1,$2,'people.read_sensitive','global')").bind(workspace).bind(hr_id).execute(&h.db).await.unwrap();
+ sqlx::query("INSERT INTO user_departments(workspace_id,user_id,department_id,is_primary) VALUES($1,$2,$3,true)").bind(workspace).bind(shared).bind(dept).execute(&h.db).await.unwrap();
+ let (status,nyff)=h.request_in_workspace("GET","/users",&hr,&workspace.to_string(),Value::Null).await;
+ assert_eq!(status,StatusCode::OK,"{nyff}");assert_eq!(nyff["total"],3);
+ let person=nyff["items"].as_array().unwrap().iter().find(|person|person["id"]==shared.to_string()).unwrap();
+ assert_eq!(person["status"],"inactive");assert_eq!(person["level"],"NYFF Lead");assert_eq!(person["department"],"NYFF Gaming");
+ assert!(!person["departments"].to_string().contains("Registration"));
+ let (status,profile)=h.request_in_workspace("GET",&format!("/users/{shared}"),&hr,&workspace.to_string(),Value::Null).await;
+ assert_eq!(status,StatusCode::OK,"{profile}");assert_eq!(profile["status"],"inactive");assert_eq!(profile["department"],"NYFF Gaming");assert!(profile["sensitive"].is_object());
+ let (_,profile,_)=h.request("GET",&format!("/users/{shared}"),Some(&hr),Value::Null).await;
+ assert_eq!(profile["status"],"active");assert_eq!(profile["department"],"Registration");assert!(profile.get("sensitive").is_none());
+ let (_,fwa,_)=h.request("GET","/users?q=NYFF",Some(&hr),Value::Null).await;assert_eq!(fwa["total"],0);
+ let (_,filtered)=h.request_in_workspace("GET",&format!("/users?department={}",h.dept("Registration").await),&hr,&workspace.to_string(),Value::Null).await;assert_eq!(filtered["total"],0);
+ let (_,filtered)=h.request_in_workspace("GET",&format!("/users?department={dept}"),&hr,&workspace.to_string(),Value::Null).await;assert_eq!(filtered["total"],1);
+ let (status,me)=h.request_in_workspace("GET","/auth/me",&hr,&workspace.to_string(),Value::Null).await;
+ assert_eq!(status,StatusCode::OK,"{me}");assert_eq!(me["workspace_id"],workspace.to_string());
+ assert_eq!(me["user"]["is_system_admin"],false);
+ assert!(me["grants"].as_array().unwrap().iter().any(|grant|grant["permission"]=="people.read_sensitive"));
+ let (_,default_me,_)=h.request("GET","/auth/me",Some(&hr),Value::Null).await;
+ assert!(!default_me["grants"].as_array().unwrap().iter().any(|grant|grant["permission"]=="people.read_sensitive"));
+ let notification:Uuid=sqlx::query_scalar("INSERT INTO notifications(workspace_id,recipient_user_id,type,payload_json) VALUES($1,$2,'test','{}') RETURNING id").bind(workspace).bind(hr_id).fetch_one(&h.db).await.unwrap();
+ let (_,notices)=h.request_in_workspace("GET","/notifications",&hr,&workspace.to_string(),Value::Null).await;
+ assert!(notices.as_array().unwrap().iter().any(|notice|notice["id"]==notification.to_string()));
+ assert_eq!(h.request("POST",&format!("/notifications/{notification}/read"),Some(&hr),json!({})).await.0,StatusCode::NOT_FOUND);
+ assert_eq!(h.request_in_workspace("POST",&format!("/notifications/{notification}/read"),&hr,&workspace.to_string(),json!({})).await.0,StatusCode::OK);
+ let sys=h.switch(&hr,"sys").await;
+ let (status,sys_me)=h.request_in_workspace("GET","/auth/me",&sys,&workspace.to_string(),Value::Null).await;
+ assert_eq!(status,StatusCode::OK,"{sys_me}");assert!(sys_me["user"]["department"].is_null());
+ assert_eq!(sys_me["user"]["is_system_admin"],true);
+ assert!(sys_me["grants"].as_array().unwrap().iter().any(|grant|grant["permission"]=="settings.manage"));
+}
+
+#[sqlx::test(migrations="./migrations")]
+async fn workspace_organization_setup_enforces_scope_and_department_lead_membership(db: PgPool) {
+ let h=Harness::new(db).await;let hr=h.login().await;
+ let workspace:Uuid=sqlx::query_scalar("INSERT INTO workspaces(name) VALUES('NYFF') RETURNING id").fetch_one(&h.db).await.unwrap();
+ let hr_id=h.id("hr").await;let staff=h.id("staff").await;
+ let level:Uuid=sqlx::query_scalar("INSERT INTO personnel_levels(workspace_id,slug,label,rank) VALUES($1,'staff','Staff',10) RETURNING id").bind(workspace).fetch_one(&h.db).await.unwrap();
+ sqlx::query("INSERT INTO workspace_memberships(workspace_id,user_id,personnel_level_id,role) VALUES($1,$2,$4,'hr'),($1,$3,$4,'member')").bind(workspace).bind(hr_id).bind(staff).bind(level).execute(&h.db).await.unwrap();
+ let ws=workspace.to_string();
+ let (status,division)=h.request_in_workspace("POST","/divisions",&hr,&ws,json!({"name":"Events"})).await;assert_eq!(status,StatusCode::OK,"{division}");
+ let division=division["id"].as_str().unwrap();
+ let invalid=json!({"name":"Gaming","slug":"gaming","division_id":division,"lead_user_id":h.id("staff2").await});
+ assert_eq!(h.request_in_workspace("POST","/departments",&hr,&ws,invalid).await.0,StatusCode::BAD_REQUEST);
+ let (status,department)=h.request_in_workspace("POST","/departments",&hr,&ws,json!({"name":"Gaming","slug":"gaming","division_id":division,"lead_user_id":staff})).await;assert_eq!(status,StatusCode::OK,"{department}");
+ let department:Uuid=department["id"].as_str().unwrap().parse().unwrap();
+ let lead_member:bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM user_departments WHERE workspace_id=$1 AND department_id=$2 AND user_id=$3 AND ended_at IS NULL)").bind(workspace).bind(department).bind(staff).fetch_one(&h.db).await.unwrap();assert!(lead_member);
+ let other_division:Uuid=sqlx::query_scalar("SELECT id FROM divisions WHERE workspace_id='00000000-0000-4000-8000-000000000001' LIMIT 1").fetch_one(&h.db).await.unwrap();
+ assert_eq!(h.request_in_workspace("POST","/departments",&hr,&ws,json!({"name":"Invalid","slug":"invalid","division_id":other_division})).await.0,StatusCode::BAD_REQUEST);
+ assert_eq!(h.request_in_workspace("POST","/events",&hr,&ws,json!({"name":"NYFF","year":2027})).await.0,StatusCode::FORBIDDEN);
+ let sys=h.switch(&hr,"sys").await;
+ let(status,event)=h.request_in_workspace("POST","/events",&sys,&ws,json!({"name":"NYFF","year":2027})).await;assert_eq!(status,StatusCode::OK,"{event}");
+ let event=event["id"].as_str().unwrap();
+ assert_eq!(h.request("PATCH",&format!("/events/{event}"),Some(&sys),json!({"active":false})).await.0,StatusCode::NOT_FOUND);
+ assert_eq!(h.request_in_workspace("PATCH",&format!("/events/{event}"),&sys,&ws,json!({"active":false})).await.0,StatusCode::OK);
+}
+
+#[sqlx::test(migrations="./migrations")]
+async fn requests_and_notifications_are_isolated_by_workspace(db: PgPool) {
+ let h=Harness::new(db).await;let hr=h.login().await;
+ let workspace:Uuid=sqlx::query_scalar("INSERT INTO workspaces(name) VALUES('NYFF') RETURNING id").fetch_one(&h.db).await.unwrap();
+ let hr_id=h.id("hr").await;let staff=h.id("staff").await;
+ sqlx::query("INSERT INTO workspace_memberships(workspace_id,user_id,role) VALUES($1,$2,'hr'),($1,$3,'member')").bind(workspace).bind(hr_id).bind(staff).execute(&h.db).await.unwrap();
+ assert_eq!(h.request_in_workspace("GET","/notification-preferences",&hr,&workspace.to_string(),Value::Null).await.0,StatusCode::OK);
+ let preferences=json!({"request_alerts":"urgent","quiet_enabled":false,"timezone":"UTC","quiet_start":1320,"quiet_end":480});
+ assert_eq!(h.request_in_workspace("PUT","/notification-preferences",&hr,&workspace.to_string(),preferences).await.0,StatusCode::OK);
+ let audit_workspace:Uuid=sqlx::query_scalar("SELECT workspace_id FROM audit_events WHERE action='notifications.preferences_updated' AND actor_user_id=$1 ORDER BY created_at DESC LIMIT 1").bind(hr_id).fetch_one(&h.db).await.unwrap();assert_eq!(audit_workspace,workspace);
+ assert_eq!(h.request_in_workspace("GET","/push/config",&hr,&workspace.to_string(),Value::Null).await.0,StatusCode::OK);
+ let key=Uuid::new_v4();
+ let body=json!({"recipient_user_id":staff,"title":"Please help","body":"A workspace request","urgency":"normal","idempotency_key":key});
+ let(status,first,_)=h.request("POST","/requests",Some(&hr),body.clone()).await;assert_eq!(status,StatusCode::OK,"{first}");
+ let(status,second)=h.request_in_workspace("POST","/requests",&hr,&workspace.to_string(),body.clone()).await;assert_eq!(status,StatusCode::OK,"{second}");
+ assert_ne!(first["id"],second["id"]);
+ let (_,replayed)=h.request_in_workspace("POST","/requests",&hr,&workspace.to_string(),body).await;assert_eq!(replayed["replayed"],true);assert_eq!(replayed["id"],second["id"]);
+ let second_id=second["id"].as_str().unwrap();
+ assert_eq!(h.request("GET",&format!("/requests/{second_id}"),Some(&hr),Value::Null).await.0,StatusCode::NOT_FOUND);
+ assert_eq!(h.request("GET",&format!("/requests/{second_id}/follow-up"),Some(&hr),Value::Null).await.0,StatusCode::NOT_FOUND);
+ let(status,_)=h.request_in_workspace("PUT",&format!("/requests/{second_id}/follow-up"),&hr,&workspace.to_string(),json!({"reminder_after_minutes":30})).await;assert_eq!(status,StatusCode::OK);
+ assert_eq!(h.request_in_workspace("GET",&format!("/requests/{second_id}/follow-up"),&hr,&workspace.to_string(),Value::Null).await.0,StatusCode::OK);
+ let (_,fwa,_)=h.request("GET","/requests",Some(&hr),Value::Null).await;assert!(!fwa.as_array().unwrap().iter().any(|item|item["id"]==second["id"]));
+ let (_,nyff)=h.request_in_workspace("GET","/requests",&hr,&workspace.to_string(),Value::Null).await;assert!(nyff.as_array().unwrap().iter().any(|item|item["id"]==second["id"]));
+ let notice_workspace:Uuid=sqlx::query_scalar("SELECT workspace_id FROM notifications WHERE payload_json->>'request_id'=$1 AND recipient_user_id=$2 LIMIT 1").bind(second_id).bind(staff).fetch_one(&h.db).await.unwrap();assert_eq!(notice_workspace,workspace);
+ let notice_url:String=sqlx::query_scalar("SELECT payload_json->>'url' FROM notifications WHERE payload_json->>'request_id'=$1 AND recipient_user_id=$2 LIMIT 1").bind(second_id).bind(staff).fetch_one(&h.db).await.unwrap();assert_eq!(notice_url,format!("/requests?id={second_id}&workspace={workspace}"));
+ sqlx::query("UPDATE request_follow_ups SET reminder_at=now()-interval '1 minute' WHERE request_id=$1::uuid").bind(second_id).execute(&h.db).await.unwrap();
+ sqlx::query("UPDATE service_requests SET last_reminded_at=now()-interval '30 minutes' WHERE id=$1::uuid").bind(second_id).execute(&h.db).await.unwrap();
+ let state=AppState::new(sea_orm::SqlxPostgresConnector::from_sqlx_postgres_pool(h.db.clone()),Config{dev_auth:true,origin:"http://localhost:5173".into(),bind:"127.0.0.1:3000".into(),default_user:"dev.hr@purrsonnel.local".into(),max_volunteer_minutes:960});
+ purrsonnel_api::features::request_follow_up::process_due(&state).await.unwrap();
+ let reminder_workspace:Uuid=sqlx::query_scalar("SELECT workspace_id FROM notifications WHERE payload_json->>'request_id'=$1 AND type='request_reminder' LIMIT 1").bind(second_id).fetch_one(&h.db).await.unwrap();assert_eq!(reminder_workspace,workspace);
+ let other=h.id("staff2").await;
+ let(status,_)=h.request_in_workspace("POST","/requests",&hr,&workspace.to_string(),json!({"recipient_user_id":other,"title":"No access","body":"Not a member","urgency":"normal","idempotency_key":Uuid::new_v4()})).await;assert_eq!(status,StatusCode::FORBIDDEN);
+ let staff_base=h.login().await;let staff_session=h.switch(&staff_base,"staff").await;
+ let(status,result)=h.request_in_workspace("POST",&format!("/requests/{second_id}/respond"),&staff_session,&workspace.to_string(),json!({"action":"accept"})).await;assert_eq!(status,StatusCode::OK,"{result}");
+}
+
+#[sqlx::test(migrations="./migrations")]
+async fn legacy_directory_and_team_edits_do_not_reach_another_workspace(db: PgPool) {
+ let h=Harness::new(db).await;let hr=h.login().await;
+ let second:Uuid=sqlx::query_scalar("INSERT INTO workspaces(name) VALUES('NYFF') RETURNING id").fetch_one(&h.db).await.unwrap();
+ let other:Uuid=sqlx::query_scalar("INSERT INTO users(display_name,status) VALUES('NYFF private person','active') RETURNING id").fetch_one(&h.db).await.unwrap();
+ sqlx::query("INSERT INTO workspace_memberships(workspace_id,user_id) VALUES($1,$2)").bind(second).bind(other).execute(&h.db).await.unwrap();
+ let division:Uuid=sqlx::query_scalar("INSERT INTO divisions(workspace_id,name) VALUES($1,'NYFF division') RETURNING id").bind(second).fetch_one(&h.db).await.unwrap();
+ let department:Uuid=sqlx::query_scalar("INSERT INTO departments(workspace_id,name,slug,lead_user_id) VALUES($1,'NYFF private team','nyff-private',$2) RETURNING id").bind(second).bind(h.id("hr").await).fetch_one(&h.db).await.unwrap();
+ sqlx::query("INSERT INTO permission_grants(workspace_id,user_id,permission,scope_type) VALUES($1,$2,'people.read_sensitive','global')").bind(second).bind(h.id("hr").await).execute(&h.db).await.unwrap();
+ sqlx::query("INSERT INTO user_departments(workspace_id,user_id,department_id) VALUES($1,$2,$3)").bind(second).bind(h.id("staff").await).bind(department).execute(&h.db).await.unwrap();
+ let (_,directory,_)=h.request("GET","/users?q=NYFF",Some(&hr),Value::Null).await;
+ assert_eq!(directory["total"],0);
+ let (_,me,_)=h.request("GET","/auth/me",Some(&hr),Value::Null).await;
+ assert!(!me["grants"].as_array().unwrap().iter().any(|grant|grant["permission"]=="people.read_sensitive"));
+ assert_eq!(h.request("GET",&format!("/users/{other}"),Some(&hr),Value::Null).await.0,StatusCode::FORBIDDEN);
+ let (_,person,_)=h.request("GET",&format!("/users/{}",h.id("staff").await),Some(&hr),Value::Null).await;
+ assert!(!person.to_string().contains("NYFF private team"));
+ let staff=h.id("staff").await;let manager=h.id("staff2").await;
+ sqlx::query("INSERT INTO manager_relationships(workspace_id,manager_user_id,direct_user_id) VALUES($1,$2,$3)").bind(second).bind(manager).bind(staff).execute(&h.db).await.unwrap();
+ let (status,body,_)=h.request("PATCH",&format!("/users/{staff}"),Some(&hr),json!({"department_ids":[],"clear_manager":true})).await;assert_eq!(status,StatusCode::OK,"{body}");
+ let remains:bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM user_departments WHERE workspace_id=$1 AND user_id=$2 AND department_id=$3 AND ended_at IS NULL)").bind(second).bind(staff).bind(department).fetch_one(&h.db).await.unwrap();assert!(remains);
+ let manager_remains:bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM manager_relationships WHERE workspace_id=$1 AND direct_user_id=$2 AND ended_at IS NULL)").bind(second).bind(staff).fetch_one(&h.db).await.unwrap();assert!(manager_remains);
+ assert_eq!(h.request("PATCH",&format!("/departments/{department}"),Some(&hr),json!({"name":"Changed"})).await.0,StatusCode::FORBIDDEN);
+ assert_eq!(h.request("GET",&format!("/departments/{department}/members"),Some(&hr),Value::Null).await.0,StatusCode::NOT_FOUND);
+ assert_eq!(h.request("PATCH",&format!("/divisions/{division}"),Some(&hr),json!({"name":"Changed"})).await.0,StatusCode::NOT_FOUND);
 }
 
 #[sqlx::test(migrations="./migrations")]async fn health_and_api_reference_are_available(db:PgPool){
@@ -26,7 +603,7 @@ impl Harness{
   let response=h.router.clone().oneshot(Request::builder().uri(path).header("host","localhost:5173").body(Body::empty()).unwrap()).await.unwrap();
   assert_eq!(response.status(),StatusCode::OK,"{path}");
   let bytes=response.into_body().collect().await.unwrap().to_bytes();let body:Value=serde_json::from_slice(&bytes).unwrap();
-  if path=="/api-docs/openapi.json"{assert!(body["paths"]["/api/v1/schedules"]["get"].is_object());assert!(body["components"]["securitySchemes"]["csrf"].is_object());assert_eq!(body["paths"]["/api/v1/schedules/staff"]["get"]["parameters"][0]["name"],"department_id");assert!(body["paths"]["/api/v1/schedules"]["post"]["requestBody"]["content"]["application/json"]["schema"]["properties"]["slots"].is_object());}
+  if path=="/api-docs/openapi.json"{assert!(body["paths"]["/api/v1/schedules"]["get"].is_object());assert!(body["components"]["securitySchemes"]["csrf"].is_object());assert_eq!(body["paths"]["/api/v1/schedules/staff"]["get"]["parameters"][0]["name"],"department_id");assert!(body["paths"]["/api/v1/schedules"]["get"]["parameters"].as_array().unwrap().iter().any(|p|p["name"]=="X-Workspace-Id"));assert!(body["paths"]["/api/v1/schedules"]["post"]["requestBody"]["content"]["application/json"]["schema"]["properties"]["slots"].is_object());assert!(body["paths"]["/api/v1/workspaces"]["get"]["responses"]["200"]["content"]["application/json"]["schema"]["items"]["properties"]["role"].is_object());}
   else {assert!(body["status"].is_string());}
  }
 }
@@ -54,6 +631,7 @@ impl Harness{
 #[sqlx::test(migrations="./migrations")]async fn directory_paginates_one_thousand_people_without_loss(db:PgPool){
  let h=Harness::new(db).await;let hr=h.login().await;
  sqlx::query("INSERT INTO users(display_name,status) SELECT 'Load Person '||lpad(n::text,4,'0'),'active' FROM generate_series(1,1000) n").execute(&h.db).await.unwrap();
+ sqlx::query("INSERT INTO workspace_memberships(workspace_id,user_id) SELECT '00000000-0000-4000-8000-000000000001',id FROM users WHERE display_name LIKE 'Load Person %'").execute(&h.db).await.unwrap();
  let mut seen=std::collections::HashSet::new();
  for page in 1..=10 {let(status,body,_)=h.request("GET",&format!("/users?q=Load%20Person&page={page}&page_size=100"),Some(&hr),Value::Null).await;assert_eq!(status,StatusCode::OK,"{body}");for person in body["items"].as_array().unwrap(){assert!(seen.insert(person["id"].as_str().unwrap().to_string()));}}
  assert_eq!(seen.len(),1000);
@@ -61,6 +639,7 @@ impl Harness{
 #[sqlx::test(migrations="./migrations")]async fn one_thousand_distinct_sessions_can_read_their_identity(db:PgPool){
  let h=Harness::new(db).await;
  let users:Vec<Uuid>=sqlx::query_scalar("INSERT INTO users(display_name,status) SELECT 'Concurrent User '||n,'active' FROM generate_series(1,1000) n RETURNING id").fetch_all(&h.db).await.unwrap();
+ sqlx::query("INSERT INTO workspace_memberships(workspace_id,user_id) SELECT '00000000-0000-4000-8000-000000000001',id FROM users WHERE display_name LIKE 'Concurrent User %'").execute(&h.db).await.unwrap();
  let mut tasks=tokio::task::JoinSet::new();
  let barrier=std::sync::Arc::new(tokio::sync::Barrier::new(1001));
  for id in users {
@@ -171,6 +750,18 @@ impl Harness{
 #[sqlx::test(migrations="./migrations")]async fn bulk_requires_confirmation_and_audits_each_changed_person(db:PgPool){let h=Harness::new(db).await;let hr=h.login().await;let(_,preview,_)=h.request("POST","/bulk-changes/preview",Some(&hr),json!({"filter":{"op":"eq","field":"display_name","value":"Maple Bunny"},"operation":{"field":"volunteer_eligible","value":false}})).await;assert_eq!(h.request("POST","/bulk-changes/execute",Some(&hr),json!({"preview_id":preview["id"],"confirmed":false})).await.0,StatusCode::BAD_REQUEST);let(status,b,_)=h.request("POST","/bulk-changes/execute",Some(&hr),json!({"preview_id":preview["id"],"confirmed":true})).await;assert_eq!(status,StatusCode::OK,"{b}");assert_eq!(b["status"],"completed");let count:i64=sqlx::query_scalar("SELECT count(*) FROM audit_events WHERE action='people.bulk_updated'").fetch_one(&h.db).await.unwrap();assert_eq!(count,1);assert!(sqlx::query("DELETE FROM audit_events").execute(&h.db).await.is_err());}
 #[sqlx::test(migrations="./migrations")]async fn permission_grants_require_system_admin_and_last_admin_cannot_be_removed(db:PgPool){let h=Harness::new(db).await;let hr=h.login().await;let body=json!({"user_id":h.id("volunteer").await,"permission":"people.read","scope_type":"department","scope_id":h.dept("Registration").await});assert_eq!(h.request("POST","/permission-grants",Some(&hr),body.clone()).await.0,StatusCode::FORBIDDEN);let sys=h.switch(&hr,"sys").await;assert_eq!(h.request("POST","/permission-grants",Some(&sys),body).await.0,StatusCode::OK);let id:Uuid=sqlx::query_scalar("SELECT id FROM permission_grants WHERE permission='settings.manage'").fetch_one(&h.db).await.unwrap();assert_eq!(h.request("DELETE",&format!("/permission-grants/{id}"),Some(&sys),json!({})).await.0,StatusCode::CONFLICT);}
 
+#[sqlx::test(migrations="./migrations")]
+async fn system_administrator_grants_and_revocations_update_global_authority(db:PgPool){
+ let h=Harness::new(db).await;let hr=h.login().await;let sys=h.switch(&hr,"sys").await;
+ let staff=h.id("staff").await;
+ let(status,grant,_)=h.request("POST","/permission-grants",Some(&sys),json!({"user_id":staff,"permission":"settings.manage","scope_type":"global","scope_id":null})).await;
+ assert_eq!(status,StatusCode::OK,"{grant}");
+ let is_admin:bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM system_administrators WHERE user_id=$1)").bind(staff).fetch_one(&h.db).await.unwrap();assert!(is_admin);
+ let id=grant["id"].as_str().unwrap();
+ assert_eq!(h.request("DELETE",&format!("/permission-grants/{id}"),Some(&sys),json!({})).await.0,StatusCode::OK);
+ let is_admin:bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM system_administrators WHERE user_id=$1)").bind(staff).fetch_one(&h.db).await.unwrap();assert!(!is_admin);
+}
+
 #[sqlx::test(migrations="./migrations")]async fn hr_intake_and_finalization_preserve_unverified_identity(db:PgPool){
  let h=Harness::new(db).await;let hr=h.login().await;let post:Uuid=sqlx::query_scalar("SELECT id FROM position_postings WHERE title='Registration team member'").fetch_one(&h.db).await.unwrap();
  let(status,person,_)=h.request("POST","/users",Some(&hr),json!({"display_name":"Aster Test Fox","position_posting_id":post,"unverified_myfwa_id":"UNVERIFIED-123","answers_json":{"motivation":"Welcome everyone","experience":"Community events","availability":"All weekend"}})).await;
@@ -211,7 +802,74 @@ impl Harness{
 #[sqlx::test(migrations="./migrations")]async fn concurrent_finalization_is_idempotent(db:PgPool){
  let h=Harness::new(db).await;let hr=h.login().await;let app:Uuid=sqlx::query_scalar("SELECT id FROM applications LIMIT 1").fetch_one(&h.db).await.unwrap();let path=format!("/applications/{app}/finalize");let payload=json!({"decision":"approve","reason":"Reviewed final decision","idempotency_key":Uuid::new_v4()});
  let(a,b)=tokio::join!(h.request("POST",&path,Some(&hr),payload.clone()),h.request("POST",&path,Some(&hr),payload));assert_eq!(a.0,StatusCode::OK,"{a:?}");assert_eq!(b.0,StatusCode::OK,"{b:?}");
+ assert_eq!(a.1["status"],"approved");assert_eq!(b.1["status"],"approved");
  let count:i64=sqlx::query_scalar("SELECT count(*) FROM application_final_decisions WHERE application_id=$1").bind(app).fetch_one(&h.db).await.unwrap();assert_eq!(count,1);
+}
+
+#[sqlx::test(migrations="./migrations")]
+async fn hiring_owner_can_find_and_finalize_their_interview_without_panel_membership(db:PgPool){
+ let h=Harness::new(db).await;let hr=h.login().await;let staff=h.id("staff").await;
+ let app:Uuid=sqlx::query_scalar("SELECT id FROM applications LIMIT 1").fetch_one(&h.db).await.unwrap();
+ let department:Uuid=sqlx::query_scalar("SELECT p.department_id FROM applications a JOIN position_postings p ON p.id=a.position_posting_id WHERE a.id=$1").bind(app).fetch_one(&h.db).await.unwrap();
+ sqlx::query("DELETE FROM permission_grants WHERE user_id=$1").bind(staff).execute(&h.db).await.unwrap();
+ sqlx::query("INSERT INTO permission_grants(user_id,permission,scope_type,scope_id) VALUES($1,'interviews.finalize','department',$2)").bind(staff).bind(department).execute(&h.db).await.unwrap();
+ sqlx::query("UPDATE position_postings SET hiring_owner_user_id=$2 WHERE id=(SELECT position_posting_id FROM applications WHERE id=$1)").bind(app).bind(staff).execute(&h.db).await.unwrap();
+ sqlx::query("DELETE FROM interview_participants WHERE interviewer_user_id=$1").bind(staff).execute(&h.db).await.unwrap();
+ let owner=h.switch(&hr,"staff").await;
+ let(status,interviews,_)=h.request("GET","/interviews",Some(&owner),Value::Null).await;assert_eq!(status,StatusCode::OK);assert!(interviews.as_array().unwrap().iter().any(|i|i["application_id"]==app.to_string()));
+ let(status,applications,_)=h.request("GET","/applications",Some(&owner),Value::Null).await;assert_eq!(status,StatusCode::OK);assert!(applications.as_array().unwrap().iter().any(|a|a["id"]==app.to_string()));
+ let decision=json!({"decision":"deny","reason":"Other candidate was a better fit","idempotency_key":Uuid::new_v4()});
+ let(status,result,_)=h.request("POST",&format!("/applications/{app}/finalize"),Some(&owner),decision.clone()).await;assert_eq!(status,StatusCode::OK,"{result}");assert_eq!(result["status"],"rejected");
+ let(status,replay,_)=h.request("POST",&format!("/applications/{app}/finalize"),Some(&owner),decision).await;assert_eq!(status,StatusCode::OK);assert_eq!(replay["status"],"rejected");assert_eq!(replay["replayed"],true);
+}
+
+#[sqlx::test(migrations="./migrations")]
+async fn interview_finalization_updates_only_the_selected_workspace(db:PgPool){
+ let h=Harness::new(db).await;let hr=h.login().await;let actor=h.id("hr").await;let person=h.id("staff").await;
+ let ws:Uuid=sqlx::query_scalar("INSERT INTO workspaces(name) VALUES('NYFF') RETURNING id").fetch_one(&h.db).await.unwrap();
+ sqlx::query("INSERT INTO workspace_memberships(workspace_id,user_id,role,volunteer_eligible) VALUES($1,$2,'hr',false),($1,$3,'member',true)").bind(ws).bind(actor).bind(person).execute(&h.db).await.unwrap();
+ let level:Uuid=sqlx::query_scalar("INSERT INTO personnel_levels(workspace_id,slug,label,rank) VALUES($1,'staff','Staff',10) RETURNING id").bind(ws).fetch_one(&h.db).await.unwrap();
+ let poslevel:Uuid=sqlx::query_scalar("INSERT INTO position_levels(workspace_id,label,personnel_level_id) VALUES($1,'Staff',$2) RETURNING id").bind(ws).bind(level).fetch_one(&h.db).await.unwrap();
+ let dept:Uuid=sqlx::query_scalar("INSERT INTO departments(workspace_id,name,slug) VALUES($1,'Gaming','gaming') RETURNING id").bind(ws).fetch_one(&h.db).await.unwrap();
+ let(status,template)=h.request_in_workspace("POST","/form-templates",&hr,&ws.to_string(),json!({"name":"NYFF interview","department_id":dept,"schema":[{"key":"motivation","label":"Motivation","type":"text","required":false}]})).await;assert_eq!(status,StatusCode::OK,"{template}");
+ let template:Uuid=template["id"].as_str().unwrap().parse().unwrap();
+ let version:Uuid=sqlx::query_scalar("SELECT id FROM form_template_versions WHERE template_id=$1 AND version_number=1").bind(template).fetch_one(&h.db).await.unwrap();
+ let(_,templates,_)=h.request("GET","/form-templates",Some(&hr),Value::Null).await;assert!(!templates.to_string().contains(&template.to_string()));
+ let(status,created)=h.request_in_workspace("POST","/positions",&hr,&ws.to_string(),json!({"title":"NYFF Gaming","department_id":dept,"position_level_id":poslevel,"is_leadership":false,"description_markdown":"Help","hiring_owner_user_id":actor,"status":"open","form_template_version_id":version})).await;assert_eq!(status,StatusCode::OK,"{created}");let posting:Uuid=created["id"].as_str().unwrap().parse().unwrap();
+ let(status,draft)=h.request_in_workspace("POST","/applications",&hr,&ws.to_string(),json!({"position_posting_id":posting,"answers_json":{}})).await;assert_eq!(status,StatusCode::OK,"{draft}");let draft_id=draft["id"].as_str().unwrap();
+ assert_eq!(h.request("PATCH",&format!("/applications/{draft_id}"),Some(&hr),json!({"answers_json":{"wrong":"workspace"}})).await.0,StatusCode::CONFLICT);
+ assert_eq!(h.request_in_workspace("PATCH",&format!("/applications/{draft_id}"),&hr,&ws.to_string(),json!({"answers_json":{}})).await.0,StatusCode::OK);
+ assert_eq!(h.request("POST",&format!("/applications/{draft_id}/submit"),Some(&hr),json!({})).await.0,StatusCode::NOT_FOUND);
+ assert_eq!(h.request_in_workspace("POST",&format!("/applications/{draft_id}/submit"),&hr,&ws.to_string(),json!({})).await.0,StatusCode::OK);
+ let schedule=json!({"application_id":draft_id,"scheduled_start_at":"2027-01-01T10:00:00Z","scheduled_end_at":"2027-01-01T10:30:00Z","timezone":"UTC","location_label":"Online","panel":[actor]});
+ let(status,scheduled)=h.request_in_workspace("POST","/interviews",&hr,&ws.to_string(),schedule).await;assert_eq!(status,StatusCode::OK,"{scheduled}");
+ let app:Uuid=sqlx::query_scalar("INSERT INTO applications(position_posting_id,applicant_user_id,status) VALUES($1,$2,'interviewing') RETURNING id").bind(posting).bind(person).fetch_one(&h.db).await.unwrap();
+ let interview:Uuid=sqlx::query_scalar("INSERT INTO interviews(application_id,scheduled_start_at,scheduled_end_at,location_label,created_by) VALUES($1,now(),now()+interval '30 minutes','Online',$2) RETURNING id").bind(app).bind(actor).fetch_one(&h.db).await.unwrap();
+ sqlx::query("INSERT INTO interview_participants(interview_id,interviewer_user_id,assigned_by_user_id) VALUES($1,$2,$2)").bind(interview).bind(actor).execute(&h.db).await.unwrap();
+ let edit=json!({"scheduled_start_at":"2027-01-01T10:00:00Z","scheduled_end_at":"2027-01-01T10:30:00Z","timezone":"UTC","location_label":"Online","status":"completed"});
+ assert_eq!(h.request("PATCH",&format!("/interviews/{interview}"),Some(&hr),edit.clone()).await.0,StatusCode::NOT_FOUND);
+ assert_eq!(h.request_in_workspace("PATCH",&format!("/interviews/{interview}"),&hr,&ws.to_string(),edit).await.0,StatusCode::OK);
+ assert_eq!(h.request_in_workspace("POST",&format!("/interviews/{interview}/interviewers"),&hr,&ws.to_string(),json!({"interviewer_user_id":actor})).await.0,StatusCode::OK);
+ assert_eq!(h.request_in_workspace("POST",&format!("/interviews/{interview}/interviewers"),&hr,&ws.to_string(),json!({"interviewer_user_id":person})).await.0,StatusCode::BAD_REQUEST);
+ assert_eq!(h.request_in_workspace("POST",&format!("/positions/{posting}/owner"),&hr,&ws.to_string(),json!({"hiring_owner_user_id":person,"reason":"Reassign"})).await.0,StatusCode::BAD_REQUEST);
+ let before:Value=sqlx::query_scalar("SELECT to_jsonb(m) FROM workspace_memberships m WHERE workspace_id='00000000-0000-4000-8000-000000000001' AND user_id=$1").bind(person).fetch_one(&h.db).await.unwrap();
+ let (_,fwa,_)=h.request("GET","/interviews",Some(&hr),Value::Null).await;assert!(!fwa.to_string().contains(&app.to_string()));
+ let(status,nyff)=h.request_in_workspace("GET","/interviews",&hr,&ws.to_string(),Value::Null).await;assert_eq!(status,StatusCode::OK);assert!(nyff.to_string().contains(&app.to_string()));
+ let(status,filtered)=h.request_in_workspace("GET",&format!("/interviews?page_size=100&application_id={app}"),&hr,&ws.to_string(),Value::Null).await;assert_eq!(status,StatusCode::OK,"{filtered}");assert_eq!(filtered.as_array().unwrap().len(),1);
+ let(status,other)=h.request_in_workspace("GET",&format!("/interviews?application_id={}",Uuid::new_v4()),&hr,&ws.to_string(),Value::Null).await;assert_eq!(status,StatusCode::OK);assert!(other.as_array().unwrap().is_empty());
+ assert_eq!(h.request_in_workspace("GET",&format!("/applications/{app}"),&hr,&ws.to_string(),Value::Null).await.0,StatusCode::OK);
+ assert_eq!(h.request("GET",&format!("/applications/{app}"),Some(&hr),Value::Null).await.0,StatusCode::NOT_FOUND);
+ let(status,note)=h.request_in_workspace("POST",&format!("/interviews/{interview}/notes"),&hr,&ws.to_string(),json!({"body":"Thoughtful answers","visibility":"interview_panel"})).await;assert_eq!(status,StatusCode::OK,"{note}");
+ let(status,notes)=h.request_in_workspace("GET",&format!("/interviews/{interview}/notes"),&hr,&ws.to_string(),Value::Null).await;assert_eq!(status,StatusCode::OK);assert_eq!(notes.as_array().unwrap().len(),1);
+ assert_eq!(h.request("GET",&format!("/interviews/{interview}/notes"),Some(&hr),Value::Null).await.0,StatusCode::NOT_FOUND);
+ assert_eq!(h.request_in_workspace("PUT",&format!("/interviews/{interview}/my-decision"),&hr,&ws.to_string(),json!({"decision":"approve","note":"Good fit"})).await.0,StatusCode::OK);
+ assert_eq!(h.request("POST",&format!("/applications/{app}/finalize"),Some(&hr),json!({"decision":"approve","reason":"Approved for NYFF","idempotency_key":Uuid::new_v4()})).await.0,StatusCode::NOT_FOUND);
+ let decision=json!({"decision":"approve","reason":"Approved for NYFF","idempotency_key":Uuid::new_v4()});
+ let(status,result)=h.request_in_workspace("POST",&format!("/applications/{app}/finalize"),&hr,&ws.to_string(),decision.clone()).await;assert_eq!(status,StatusCode::OK,"{result}");assert_eq!(result["status"],"approved");
+ let(_,replay)=h.request_in_workspace("POST",&format!("/applications/{app}/finalize"),&hr,&ws.to_string(),decision).await;assert_eq!(replay["status"],"approved");assert_eq!(replay["replayed"],true);
+ let after:Value=sqlx::query_scalar("SELECT to_jsonb(m) FROM workspace_memberships m WHERE workspace_id='00000000-0000-4000-8000-000000000001' AND user_id=$1").bind(person).fetch_one(&h.db).await.unwrap();assert_eq!(before,after);
+ let membership:(Option<Uuid>,bool)=sqlx::query_as("SELECT personnel_level_id,volunteer_eligible FROM workspace_memberships WHERE workspace_id=$1 AND user_id=$2").bind(ws).bind(person).fetch_one(&h.db).await.unwrap();assert_eq!(membership,(Some(level),false));
+ let belongs:bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM user_departments WHERE workspace_id=$1 AND user_id=$2 AND department_id=$3 AND ended_at IS NULL)").bind(ws).bind(person).bind(dept).fetch_one(&h.db).await.unwrap();assert!(belongs);
 }
 
 #[sqlx::test(migrations="./migrations")]async fn typed_profile_fields_enforce_self_edit_policy_and_length(db:PgPool){
@@ -273,6 +931,12 @@ fn request_body(user:Option<Uuid>,department:Option<Uuid>)->Value{json!({"recipi
  let staff=h.id("staff").await;sqlx::query("INSERT INTO push_subscriptions(user_id,endpoint_hash,endpoint,p256dh,auth) VALUES($1,'fixture','https://fcm.googleapis.com/test','fixture','fixture')").bind(staff).execute(&h.db).await.unwrap();
  let hr=h.login().await;let(status,sent,_)=h.request("POST","/requests",Some(&hr),request_body(Some(staff),None)).await;assert_eq!(status,StatusCode::OK,"{sent}");assert_eq!(sent["push_queued"],1);
  let jobs:i64=sqlx::query_scalar("SELECT count(*) FROM push_deliveries WHERE status='pending'").fetch_one(&h.db).await.unwrap();assert_eq!(jobs,1);
+ let job:Uuid=sqlx::query_scalar("SELECT id FROM push_deliveries WHERE status='pending' LIMIT 1").fetch_one(&h.db).await.unwrap();
+ let sea=sea_orm::SqlxPostgresConnector::from_sqlx_postgres_pool(h.db.clone());
+ let row=purrsonnel_api::repositories::push::deliver_one_select_push_deliveries_2(&sea,job).await.unwrap();assert!(row.try_get::<bool>("","active_user").unwrap());
+ sqlx::query("UPDATE workspace_memberships SET status='inactive' WHERE user_id=$1 AND workspace_id='00000000-0000-4000-8000-000000000001'").bind(staff).execute(&h.db).await.unwrap();
+ let row=purrsonnel_api::repositories::push::deliver_one_select_push_deliveries_2(&sea,job).await.unwrap();assert!(!row.try_get::<bool>("","active_user").unwrap());
+ sqlx::query("UPDATE workspace_memberships SET status='active' WHERE user_id=$1 AND workspace_id='00000000-0000-4000-8000-000000000001'").bind(staff).execute(&h.db).await.unwrap();
  let(_,other_status,_)=h.request("POST","/push/subscriptions/status",Some(&hr),json!({"endpoint":"https://fcm.googleapis.com/test"})).await;assert_eq!(other_status["active"],false);
  let owner=h.switch(&hr,"staff").await;let(_,own_status,_)=h.request("POST","/push/subscriptions/status",Some(&owner),json!({"endpoint":"https://fcm.googleapis.com/test"})).await;assert_eq!(own_status["active"],false);
  assert_eq!(h.request("DELETE","/push/subscriptions",Some(&owner),json!({"endpoint":"https://fcm.googleapis.com/test"})).await.0,StatusCode::OK);

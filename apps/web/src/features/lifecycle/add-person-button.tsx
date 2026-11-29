@@ -11,10 +11,12 @@ import type { Row } from '../../types/api';
 
 export function AddPersonButton() {
   const me = useAuth();
+  const workspaceIntake =
+    !!me.workspace_id && me.workspace_id !== '00000000-0000-4000-8000-000000000001';
   const [open, setOpen] = useState(false);
   const [post, setPost] = useState('');
   const { data: positions } = useData<Row[]>(
-    global(me, 'people.edit') ? '/positions?page_size=100' : null,
+    global(me, 'people.edit') && !workspaceIntake ? '/positions?page_size=100' : null,
   );
   if (!global(me, 'people.edit')) return null;
   const posting = positions?.find((p) => p.id === post);
@@ -39,19 +41,21 @@ export function AddPersonButton() {
             This creates an unlinked profile. It does not create a session or prove ownership of a
             myFWA ID.
           </p>
-          <label class="field">
-            <span>Optional application intake</span>
-            <select value={post} onChange={(e) => setPost(e.currentTarget.value)}>
-              <option value="">Profile only</option>
-              {positions
-                ?.filter((p) => p.status === 'open')
-                .map((p) => (
-                  <option key={p.id} value={p.id}>
-                    {p.title}
-                  </option>
-                ))}
-            </select>
-          </label>
+          {!workspaceIntake && (
+            <label class="field">
+              <span>Optional application intake</span>
+              <select value={post} onChange={(e) => setPost(e.currentTarget.value)}>
+                <option value="">Profile only</option>
+                {positions
+                  ?.filter((p) => p.status === 'open')
+                  .map((p) => (
+                    <option key={p.id} value={p.id}>
+                      {p.title}
+                    </option>
+                  ))}
+              </select>
+            </label>
+          )}
           <Form
             key={post}
             fields={[
@@ -72,13 +76,20 @@ export function AddPersonButton() {
             onSubmit={async (b) => {
               const answers: Row = {};
               for (const q of questions) answers[q.name] = b[q.name];
-              await api('/users', 'POST', {
-                display_name: b.display_name,
-                email: b.email || null,
-                position_posting_id: post || null,
-                unverified_myfwa_id: b.unverified_myfwa_id || null,
-                answers_json: post ? answers : null,
-              });
+              if (workspaceIntake) {
+                await api(`/workspaces/${me.workspace_id}/people`, 'POST', {
+                  display_name: b.display_name,
+                  email: b.email || null,
+                });
+              } else {
+                await api('/users', 'POST', {
+                  display_name: b.display_name,
+                  email: b.email || null,
+                  position_posting_id: post || null,
+                  unverified_myfwa_id: b.unverified_myfwa_id || null,
+                  answers_json: post ? answers : null,
+                });
+              }
               setOpen(false);
               refresh();
             }}

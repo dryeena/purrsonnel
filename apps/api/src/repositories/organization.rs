@@ -6,7 +6,7 @@ use crate::entities::*;
 mod postgres {
 /// PostgreSQL-specific policy, projection, conflict handling, or locking workflow.
 pub(super) const TREE_SELECT_USER_DEPARTMENTS: &str = "SELECT to_jsonb(d)||jsonb_build_object('lead_name',u.display_name,'member_count',(SELECT count(*) FROM user_departments m WHERE m.department_id=d.id AND m.ended_at IS NULL)) FROM departments d LEFT JOIN users u ON u.id=d.lead_user_id WHERE d.active ORDER BY d.name";
-pub(super) const EVENTS_SELECT_EVENT_EDITIONS: &str = "SELECT to_jsonb(event_editions) FROM event_editions ORDER BY active DESC,year DESC,name";
+pub(super) const EVENTS_SELECT_EVENT_EDITIONS: &str = "SELECT to_jsonb(event_editions) FROM event_editions WHERE workspace_id='00000000-0000-4000-8000-000000000001' ORDER BY active DESC,year DESC,name";
 }
 
 pub async fn events_select_event_editions<C: ConnectionTrait, T: TryGetable>(db: &C) -> Result<Vec<T>, DbErr> {
@@ -17,7 +17,7 @@ pub async fn events_insert_event_editions<C: ConnectionTrait, T: TryGetable>(db:
  let mut query=Query::insert();query.into_table(event_editions::Entity).columns([event_editions::Column::Name,event_editions::Column::Year,event_editions::Column::StartsAt,event_editions::Column::EndsAt,event_editions::Column::Active]).values_panic([Expr::value(name).into(),Expr::value(year).into(),Expr::value(starts_at).into(),Expr::value(ends_at).into(),Expr::value(active).into()]);query.returning(Query::returning().column(event_editions::Column::Id));db.query_one(db.get_database_backend().build(&query)).await?.ok_or_else(||DbErr::RecordNotFound("Event was not created".into()))?.try_get_by_index(0)
 }
 pub async fn events_update_event_editions<C: ConnectionTrait>(db:&C,id:uuid::Uuid,active:bool)->Result<ExecResult,DbErr>{
- let mut query=Query::update();query.table(event_editions::Entity).value(event_editions::Column::Active,Expr::value(active));query.cond_where(Expr::col(event_editions::Column::Id).eq(id));db.execute(db.get_database_backend().build(&query)).await
+ let mut query=Query::update();query.table(event_editions::Entity).value(event_editions::Column::Active,Expr::value(active));query.cond_where(Expr::col(event_editions::Column::Id).eq(id));query.cond_where(Expr::col(Alias::new("workspace_id")).eq(uuid::Uuid::from_u128(0x00000000_0000_4000_8000_000000000001)));db.execute(db.get_database_backend().build(&query)).await
 }
 
 pub async fn tree_select_user_departments<C: ConnectionTrait, T: TryGetable>(db: &C) -> Result<Vec<T>, DbErr> {
@@ -98,13 +98,14 @@ pub async fn fields_select_profile_field_definitions<C: ConnectionTrait, T: TryG
     let mut query = Query::select();
     query.from(profile_field_definitions::Entity);
     query.expr(Func::cust(Alias::new("to_jsonb")).arg(Expr::col(Alias::new("profile_field_definitions"))));
+    query.cond_where(Expr::col(Alias::new("workspace_id")).eq(uuid::Uuid::from_u128(0x00000000_0000_4000_8000_000000000001)));
     query.order_by(profile_field_definitions::Column::DisplayOrder, Order::Asc);
     query.order_by(profile_field_definitions::Column::Label, Order::Asc);
     let statement = db.get_database_backend().build(&query);
     db.query_all(statement).await?.into_iter().map(|row| row.try_get_by_index(0)).collect()
 }
 pub async fn people_page_fields_select_profile_field_definitions<C: ConnectionTrait, T: TryGetable>(db: &C) -> Result<Vec<T>, DbErr> {
- let mut query=Query::select();query.from(profile_field_definitions::Entity);query.expr(Func::cust(Alias::new("to_jsonb")).arg(Expr::col(Alias::new("profile_field_definitions"))));query.cond_where(Condition::all().add(Expr::col(profile_field_definitions::Column::Active).eq(true)).add(Expr::col(profile_field_definitions::Column::ShowOnPeoplePage).eq(true)));query.order_by(profile_field_definitions::Column::DisplayOrder,Order::Asc);query.order_by(profile_field_definitions::Column::Label,Order::Asc);db.query_all(db.get_database_backend().build(&query)).await?.into_iter().map(|row|row.try_get_by_index(0)).collect()
+ let mut query=Query::select();query.from(profile_field_definitions::Entity);query.expr(Func::cust(Alias::new("to_jsonb")).arg(Expr::col(Alias::new("profile_field_definitions"))));query.cond_where(Condition::all().add(Expr::col(profile_field_definitions::Column::Active).eq(true)).add(Expr::col(profile_field_definitions::Column::ShowOnPeoplePage).eq(true)).add(Expr::col(Alias::new("workspace_id")).eq(uuid::Uuid::from_u128(0x00000000_0000_4000_8000_000000000001))));query.order_by(profile_field_definitions::Column::DisplayOrder,Order::Asc);query.order_by(profile_field_definitions::Column::Label,Order::Asc);db.query_all(db.get_database_backend().build(&query)).await?.into_iter().map(|row|row.try_get_by_index(0)).collect()
 }
 
 pub async fn create_field_insert_profile_field_definitions<C: ConnectionTrait, T: TryGetable>(db: &C, p1: impl Into<Value>, p2: impl Into<Value>, p3: impl Into<Value>, p4: impl Into<Value>, p5: impl Into<Value>, p6: impl Into<Value>, p7: impl Into<Value>, p8: impl Into<Value>) -> Result<T, DbErr> {

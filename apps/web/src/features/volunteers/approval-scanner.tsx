@@ -1,14 +1,19 @@
-import { useEffect, useRef, useState } from 'preact/hooks';
+import { useCallback, useEffect, useRef, useState } from 'preact/hooks';
 
 import { ErrorBox, Form, Icon, Modal } from '../../components/ui';
+import { useAuth } from '../../lib/auth';
 import { date } from '../../lib/date';
 import { refresh } from '../../lib/events';
+import { confirmNavigation } from '../../lib/unsaved';
 import { uuid } from '../../lib/uuid';
 import { api } from '../../services/api-client';
 import type { Row } from '../../types/api';
 import type { BarcodeDetectorConstructor } from '../../types/browser';
 
+import { parseApprovalInput } from './approval-url';
+
 export function Scanner({ onClose }: { onClose: () => void }) {
+  const identity = useAuth();
   const [idempotencyKey] = useState(uuid);
   const [raw, setRaw] = useState(new URLSearchParams(location.search).get('t') || '');
   const [entry, setEntry] = useState<Row | null>(null);
@@ -17,27 +22,31 @@ export function Scanner({ onClose }: { onClose: () => void }) {
   const [success, setSuccess] = useState(false);
   const [camera, setCamera] = useState(false);
   const video = useRef<HTMLVideoElement>(null);
-  async function load(value: string) {
-    setError('');
-    try {
-      let t = value.trim();
-      if (t.includes('://')) {
-        const url = new URL(t);
-        if (url.origin !== location.origin)
-          throw new Error('Use a Purrsonnel approval link from this site.');
-        t = url.searchParams.get('t') || '';
+  const load = useCallback(
+    async (value: string) => {
+      setError('');
+      try {
+        const { token: t, workspace } = parseApprovalInput(value, location.origin);
+        const current = identity.workspace_id || '00000000-0000-4000-8000-000000000001';
+        if (workspace && workspace !== current) {
+          if (confirmNavigation()) {
+            const query = new URLSearchParams({ t, workspace });
+            location.assign(`/volunteer/approve?${query.toString()}`);
+          }
+          return;
+        }
+        setEntry(await api(`/volunteer/approval-preview?token=${encodeURIComponent(t)}`));
+        setToken(t);
+      } catch (e) {
+        setError((e as Error).message);
       }
-      if (!t) throw new Error('Paste an approval link or token.');
-      setEntry(await api(`/volunteer/approval-preview?token=${encodeURIComponent(t)}`));
-      setToken(t);
-    } catch (e) {
-      setError((e as Error).message);
-    }
-  }
+    },
+    [identity.workspace_id],
+  );
   useEffect(() => {
     const initial = new URLSearchParams(location.search).get('t');
     if (initial) void load(initial);
-  }, []);
+  }, [load]);
   useEffect(() => {
     if (!camera) return;
     let stream: MediaStream | undefined;
@@ -93,7 +102,7 @@ export function Scanner({ onClose }: { onClose: () => void }) {
       clearTimeout(timer);
       stream?.getTracks().forEach((t) => t.stop());
     };
-  }, [camera]);
+  }, [camera, load]);
   return (
     <Modal title={success ? 'Decision recorded' : 'Review volunteer time'} onClose={onClose}>
       {success ? (

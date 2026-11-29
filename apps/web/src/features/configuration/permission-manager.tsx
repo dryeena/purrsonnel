@@ -2,18 +2,21 @@ import { useState } from 'preact/hooks';
 
 import { Action, Badge, Form, Icon, Panel } from '../../components/ui';
 import { useData } from '../../hooks/use-data';
-import { useAuth } from '../../lib/auth';
 import { refresh } from '../../lib/events';
+import { humanize } from '../../lib/text';
 import { api } from '../../services/api-client';
 import type { Row } from '../../types/api';
 
 export function PermissionManager() {
-  const me = useAuth();
   const { data, error } = useData<Row>('/permission-grants');
   const { data: org } = useData<Row>('/organization/tree');
   const { data: thresholds } = useData<Row[]>('/permission-thresholds');
   const [open, setOpen] = useState(false);
   const [scope, setScope] = useState('global');
+  const [personSearch, setPersonSearch] = useState('');
+  const { data: people } = useData<Row>(
+    open ? `/users?q=${encodeURIComponent(personSearch)}&page_size=100` : null,
+  );
   return (
     <Panel
       title="Permission assignments"
@@ -36,7 +39,9 @@ export function PermissionManager() {
             label: 'Permission',
             type: 'select',
             required: true,
-            options: data?.permissions.map((p: string) => ({ value: p, label: p })),
+            options: data?.permissions
+              .filter((p: string) => p !== 'settings.manage')
+              .map((p: string) => ({ value: p, label: humanize(p) })),
           },
           {
             name: 'minimum_rank',
@@ -54,12 +59,19 @@ export function PermissionManager() {
       />
       {thresholds?.map((t) => (
         <p key={t.permission}>
-          {t.permission.replaceAll('_', ' ')}: {t.minimum_rank}
+          {humanize(t.permission)}: {t.minimum_rank}
         </p>
       ))}
       {error && <p class="error-box">{error}</p>}
       {open && (
         <div class="setting-content">
+          <label class="field">
+            <span>Search people</span>
+            <input
+              value={personSearch}
+              onInput={(event) => setPersonSearch(event.currentTarget.value)}
+            />
+          </label>
           <label class="field">
             <span>Scope</span>
             <select value={scope} onChange={(e) => setScope(e.currentTarget.value)}>
@@ -76,14 +88,17 @@ export function PermissionManager() {
                 label: 'Person',
                 type: 'select',
                 required: true,
-                options: me.identities.map((u) => ({ value: u.id, label: u.display_name })),
+                options: people?.items.map((person: Row) => ({
+                  value: person.id,
+                  label: person.display_name,
+                })),
               },
               {
                 name: 'permission',
                 label: 'Permission',
                 type: 'select',
                 required: true,
-                options: data?.permissions.map((p: string) => ({ value: p, label: p })),
+                options: data?.permissions.map((p: string) => ({ value: p, label: humanize(p) })),
               },
               ...(scope === 'global'
                 ? []
@@ -117,7 +132,7 @@ export function PermissionManager() {
           <div key={g.id}>
             <div>
               <strong>{g.display_name}</strong>
-              <small>{g.permission}</small>
+              <small>{humanize(g.permission)}</small>
             </div>
             <Badge>{g.scope_type}</Badge>
             <Action
@@ -129,7 +144,7 @@ export function PermissionManager() {
             >
               <Icon name="close" size={14} />
               <span class="sr-only">
-                Revoke {g.permission} from {g.display_name}
+                Revoke {humanize(g.permission)} from {g.display_name}
               </span>
             </Action>
           </div>

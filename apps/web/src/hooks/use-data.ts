@@ -4,6 +4,7 @@ import { api } from '../services/api-client';
 
 export function useData<T>(path: string | null, pollMs = 0) {
   const loadedPath = useRef<string | null>(null);
+  const workspaceGeneration = useRef(0);
   const [data, setData] = useState<T>();
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(true);
@@ -12,8 +13,21 @@ export function useData<T>(path: string | null, pollMs = 0) {
   const [updatedAt, setUpdatedAt] = useState<number>();
   useEffect(() => {
     const listener = () => setVersion((v) => v + 1);
+    const workspaceChanged = () => {
+      workspaceGeneration.current += 1;
+      loadedPath.current = null;
+      setData(undefined);
+      setError('');
+      setUpdatedAt(undefined);
+      setLoading(true);
+      setVersion((v) => v + 1);
+    };
     window.addEventListener('purrsonnel:refresh', listener);
-    return () => window.removeEventListener('purrsonnel:refresh', listener);
+    window.addEventListener('purrsonnel:workspace-changed', workspaceChanged);
+    return () => {
+      window.removeEventListener('purrsonnel:refresh', listener);
+      window.removeEventListener('purrsonnel:workspace-changed', workspaceChanged);
+    };
   }, []);
   useEffect(() => {
     if (!path || !pollMs) return;
@@ -24,6 +38,7 @@ export function useData<T>(path: string | null, pollMs = 0) {
   }, [path, pollMs]);
   useEffect(() => {
     let alive = true;
+    const generation = workspaceGeneration.current;
     if (!path) {
       setLoading(false);
       setRefreshing(false);
@@ -36,17 +51,17 @@ export function useData<T>(path: string | null, pollMs = 0) {
     setError('');
     api<T>(path)
       .then((v) => {
-        if (alive) {
+        if (alive && generation === workspaceGeneration.current) {
           loadedPath.current = path;
           setData(v);
           setUpdatedAt(Date.now());
         }
       })
       .catch((e) => {
-        if (alive) setError(e.message);
+        if (alive && generation === workspaceGeneration.current) setError(e.message);
       })
       .finally(() => {
-        if (alive) {
+        if (alive && generation === workspaceGeneration.current) {
           setLoading(false);
           setRefreshing(false);
         }

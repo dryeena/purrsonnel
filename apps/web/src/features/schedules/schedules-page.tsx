@@ -173,14 +173,15 @@ export function Schedules(_: { path?: string }) {
                 <b>{d.getDate()}</b>
               </strong>
             ))}
-            {Array.from({ length: 24 }, (_, i) => i).map((hour) => (
-              <Fragment key={hour}>
-                <span key={'hour-' + hour}>
-                  {hour % 12 || 12} {hour < 12 ? 'AM' : 'PM'}
+            {Array.from({ length: 48 }, (_, i) => i).map((interval) => (
+              <Fragment key={interval}>
+                <span key={'interval-' + interval}>
+                  {Math.floor(interval / 2) % 12 || 12}:{interval % 2 ? '30' : '00'}{' '}
+                  {interval < 24 ? 'AM' : 'PM'}
                 </span>
                 {days.map((day) => {
                   const slot = new Date(day);
-                  slot.setHours(hour);
+                  slot.setHours(Math.floor(interval / 2), (interval % 2) * 30);
                   const shifts =
                     data?.filter((s) => {
                       const starts = new Date(s.starts_at);
@@ -188,7 +189,8 @@ export function Schedules(_: { path?: string }) {
                         starts.getFullYear() === slot.getFullYear() &&
                         starts.getMonth() === slot.getMonth() &&
                         starts.getDate() === slot.getDate() &&
-                        starts.getHours() === hour
+                        starts.getHours() === slot.getHours() &&
+                        Math.floor(starts.getMinutes() / 30) === interval % 2
                       );
                     }) || [];
                   return (

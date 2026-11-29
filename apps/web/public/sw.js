@@ -51,12 +51,18 @@ function requestUrl(raw) {
   try {
     const url = new URL(raw, self.location.origin);
     const id = url.searchParams.get('id');
+    const workspace = url.searchParams.get('workspace');
+    const uuid = /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
     if (
       url.origin === self.location.origin &&
       url.pathname === '/requests' &&
-      /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(id || '')
+      uuid.test(id || '') &&
+      (workspace === null || uuid.test(workspace)) &&
+      [...url.searchParams.keys()].every((key) => key === 'id' || key === 'workspace') &&
+      url.searchParams.getAll('id').length === 1 &&
+      url.searchParams.getAll('workspace').length <= 1
     )
-      return `/requests?id=${id}`;
+      return `/requests?id=${id}${workspace ? `&workspace=${workspace}` : ''}`;
   } catch {
     /* Fall through to the inbox. */
   }

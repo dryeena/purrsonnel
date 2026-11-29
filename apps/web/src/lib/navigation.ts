@@ -1,0 +1,28 @@
+export const nav = [
+  { label: 'Overview', path: '/', icon: 'dashboard' },
+  { label: 'Requests', path: '/requests', icon: 'bell' },
+  { label: 'People', path: '/people', icon: 'people', permission: 'people.read' },
+  { label: 'Organization', path: '/organization', icon: 'organization', permission: 'people.read' },
+  { label: 'Volunteers', path: '/volunteer', icon: 'heart' },
+  { label: 'Terms & policies', path: '/terms', icon: 'terms' },
+  { label: 'Positions', path: '/positions', icon: 'briefcase' },
+  { label: 'Applications', path: '/applications', icon: 'terms' },
+  { label: 'Interviews', path: '/interviews', icon: 'interview' },
+  { label: 'Schedules', path: '/schedules', icon: 'calendar' },
+  { label: 'Lists & bulk actions', path: '/lists', icon: 'list', permission: 'people.bulk_update' },
+  { label: 'Settings', path: '/settings', icon: 'settings', permission: 'settings.manage' },
+  {
+    label: 'Workspace members',
+    path: '/workspace-members',
+    icon: 'people',
+    permission: 'workspace.roles.manage',
+  },
+  {
+    label: 'Share workspaces',
+    path: '/workspace-transfer',
+    icon: 'organization',
+    permission: 'workspace.roles.manage',
+  },
+  { label: 'Audit log', path: '/audit', icon: 'audit', permission: 'audit.read' },
+  { label: 'Reports', path: '/reports', icon: 'clipboard', permission: 'people.read' },
+];

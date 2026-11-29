@@ -1,7 +1,17 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import type { Identity } from '../src/lib/api';
-import { api, authenticate, can, csvCell, downloadCsv, global, setCsrf } from '../src/lib/api';
+import {
+  api,
+  authenticate,
+  can,
+  csvCell,
+  downloadCsv,
+  global,
+  setCsrf,
+  setWorkspace,
+} from '../src/lib/api';
+import { apiForWorkspace, getWorkspace } from '../src/services/api-client';
 const identity: Identity = {
   user: { id: 'hr' },
   grants: [
@@ -14,9 +24,78 @@ const identity: Identity = {
 };
 afterEach(() => {
   setCsrf('');
+  setWorkspace('');
+  history.replaceState(null, '', '/');
   vi.unstubAllGlobals();
 });
 describe('session transport', () => {
+  it('restores a saved workspace only after checking access', async () => {
+    const workspace = '22222222-2222-4222-8222-222222222222';
+    sessionStorage.setItem('purrsonnel.workspace', workspace);
+    const fetcher = vi
+      .fn()
+      .mockResolvedValueOnce(new Response(JSON.stringify({ csrf_token: 'boot-token' })))
+      .mockResolvedValueOnce(new Response(JSON.stringify(identity)));
+    vi.stubGlobal('fetch', fetcher);
+    await authenticate();
+    expect(fetcher.mock.calls[1][1].headers['X-Workspace-Id']).toBe(workspace);
+    expect(getWorkspace()).toBe(workspace);
+  });
+  it('selects an accessible workspace when the default is unavailable', async () => {
+    const workspace = '22222222-2222-4222-8222-222222222222';
+    const fetcher = vi
+      .fn()
+      .mockResolvedValueOnce(new Response(JSON.stringify({ csrf_token: 'boot-token' })))
+      .mockResolvedValueOnce(new Response('{}', { status: 403 }))
+      .mockResolvedValueOnce(new Response(JSON.stringify([{ id: workspace }])))
+      .mockResolvedValueOnce(new Response(JSON.stringify(identity)));
+    vi.stubGlobal('fetch', fetcher);
+    await authenticate();
+    expect(fetcher.mock.calls[3][1].headers['X-Workspace-Id']).toBe(workspace);
+    expect(getWorkspace()).toBe(workspace);
+  });
+  it('validates a workspace link before selecting it', async () => {
+    const workspace = '22222222-2222-4222-8222-222222222222';
+    history.replaceState(null, '', `/requests?workspace=${workspace}`);
+    const fetcher = vi
+      .fn()
+      .mockResolvedValueOnce(new Response(JSON.stringify({ csrf_token: 'boot-token' })))
+      .mockResolvedValueOnce(new Response(JSON.stringify(identity)));
+    vi.stubGlobal('fetch', fetcher);
+    await authenticate();
+    expect(fetcher.mock.calls[1][1].headers['X-Workspace-Id']).toBe(workspace);
+    expect(getWorkspace()).toBe(workspace);
+  });
+  it('does not select a workspace when access is denied', async () => {
+    history.replaceState(null, '', '/requests?workspace=22222222-2222-4222-8222-222222222222');
+    const fetcher = vi
+      .fn()
+      .mockResolvedValueOnce(new Response(JSON.stringify({ csrf_token: 'boot-token' })))
+      .mockResolvedValueOnce(new Response('{}', { status: 403 }));
+    vi.stubGlobal('fetch', fetcher);
+    await expect(authenticate()).rejects.toThrow();
+    expect(getWorkspace()).toBe('');
+  });
+  it('sends the selected workspace with requests and can clear it', async () => {
+    const fetcher = vi.fn().mockImplementation(() => Promise.resolve(new Response('{"ok":true}')));
+    vi.stubGlobal('fetch', fetcher);
+    setWorkspace('00000000-0000-4000-8000-000000000002');
+    await api('/schedules');
+    expect(fetcher.mock.calls[0][1].headers['X-Workspace-Id']).toBe(
+      '00000000-0000-4000-8000-000000000002',
+    );
+    setWorkspace('');
+    await api('/schedules');
+    expect(fetcher.mock.calls[1][1].headers['X-Workspace-Id']).toBeUndefined();
+  });
+  it('can validate another workspace without changing the current context', async () => {
+    const fetcher = vi.fn().mockResolvedValue(new Response('{"ok":true}'));
+    vi.stubGlobal('fetch', fetcher);
+    setWorkspace('first');
+    await apiForWorkspace('second', '/auth/me');
+    expect(fetcher.mock.calls[0][1].headers['X-Workspace-Id']).toBe('second');
+    expect(getWorkspace()).toBe('first');
+  });
   it('boots once, reads the principal, and sends the returned CSRF token', async () => {
     const fetcher = vi
       .fn()

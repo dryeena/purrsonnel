@@ -2,10 +2,13 @@ import { useEffect, useRef, useState } from 'preact/hooks';
 import Router, { route } from 'preact-router';
 
 import { AppStatus } from './components/app-status';
+import { DevelopmentIdentity } from './components/development-identity';
 import { Feedback } from './components/feedback';
 import { InstallApp } from './components/install';
+import { NotFound } from './components/not-found';
 import { Notifications } from './components/notifications';
 import { Avatar, Badge, ErrorBox, Icon, Loading } from './components/ui';
+import { type WorkspaceOption, WorkspacePicker } from './components/workspace-picker';
 import { Audit, Lists, Organization, Reports, Settings } from './features/administration';
 import { Dashboard } from './features/dashboard';
 import { Applications, Interviews, Positions } from './features/hiring';
@@ -14,31 +17,17 @@ import { Requests } from './features/requests';
 import { Schedules } from './features/schedules';
 import { Terms } from './features/terms';
 import { Volunteers } from './features/volunteers';
+import { WorkspaceMembers } from './features/workspaces/members-page';
+import { WorkspaceTransfer } from './features/workspaces/transfer-page';
 import { AuthContext } from './lib/auth';
 import { refresh } from './lib/events';
+import { nav } from './lib/navigation';
 import { can } from './lib/permissions';
 import { disablePush } from './lib/push';
 import { confirmNavigation } from './lib/unsaved';
-import { api, setCsrf } from './services/api-client';
+import { api, apiForWorkspace, getWorkspace, setCsrf, setWorkspace } from './services/api-client';
 import { authenticate } from './services/auth-service';
 import type { Identity } from './types/api';
-
-const nav = [
-  { label: 'Overview', path: '/', icon: 'dashboard' },
-  { label: 'Requests', path: '/requests', icon: 'bell' },
-  { label: 'People', path: '/people', icon: 'people', permission: 'people.read' },
-  { label: 'Organization', path: '/organization', icon: 'organization', permission: 'people.read' },
-  { label: 'Volunteers', path: '/volunteer', icon: 'heart' },
-  { label: 'Terms & policies', path: '/terms', icon: 'terms' },
-  { label: 'Positions', path: '/positions', icon: 'briefcase' },
-  { label: 'Applications', path: '/applications', icon: 'terms' },
-  { label: 'Interviews', path: '/interviews', icon: 'interview' },
-  { label: 'Schedules', path: '/schedules', icon: 'calendar' },
-  { label: 'Lists & bulk actions', path: '/lists', icon: 'list', permission: 'people.bulk_update' },
-  { label: 'Settings', path: '/settings', icon: 'settings', permission: 'settings.manage' },
-  { label: 'Audit log', path: '/audit', icon: 'audit', permission: 'audit.read' },
-  { label: 'Reports', path: '/reports', icon: 'clipboard', permission: 'people.read' },
-];
 
 export function App() {
   const [identity, setIdentity] = useState<Identity>();
@@ -48,6 +37,7 @@ export function App() {
   const [mobile, setMobile] = useState(false);
   const [search, setSearch] = useState('');
   const [switching, setSwitching] = useState(false);
+  const [workspaces, setWorkspaces] = useState<WorkspaceOption[]>([]);
   const sidebar = useRef<HTMLElement>(null);
   async function boot() {
     setError('');
@@ -60,11 +50,36 @@ export function App() {
   useEffect(() => {
     void boot();
   }, []);
+  const identityId = identity?.user.id;
+  useEffect(() => {
+    if (!identityId) return;
+    let alive = true;
+    const load = () => {
+      void api<WorkspaceOption[]>('/workspaces')
+        .then((items) => {
+          if (alive) setWorkspaces(items);
+        })
+        .catch((e: Error) => {
+          if (alive) setError(e.message);
+        });
+    };
+    load();
+    window.addEventListener('purrsonnel:refresh', load);
+    return () => {
+      alive = false;
+      window.removeEventListener('purrsonnel:refresh', load);
+    };
+  }, [identityId]);
   useEffect(() => {
     const update = () => {
       void api<Identity>('/auth/me')
         .then((next) => {
-          setIdentity((prior) => (prior?.user.id === next.user.id ? next : prior));
+          setIdentity((prior) =>
+            prior?.user.id === next.user.id &&
+            (!getWorkspace() || next.workspace_id === getWorkspace())
+              ? next
+              : prior,
+          );
         })
         .catch(() => {});
     };
@@ -141,6 +156,26 @@ export function App() {
       </div>
     );
   const current = nav.find((n) => (n.path === '/' ? path === '/' : path.startsWith(n.path)));
+  async function switchWorkspace(workspaceId: string) {
+    if (workspaceId === identity?.workspace_id || !confirmNavigation()) return;
+    setSwitching(true);
+    setError('');
+    try {
+      // Validate access first so a failed switch leaves the current view intact.
+      const next = await apiForWorkspace<Identity>(workspaceId, '/auth/me');
+      setWorkspace(workspaceId);
+      setIdentity(next);
+      setCsrf(next.csrf_token);
+      setSearch('');
+      setMobile(false);
+      route('/');
+      refresh();
+    } catch (e) {
+      setError((e as Error).message);
+    } finally {
+      setSwitching(false);
+    }
+  }
   async function switchIdentity(userId: string) {
     if (!confirmNavigation()) return;
     setSwitching(true);
@@ -149,7 +184,14 @@ export function App() {
       await disablePush();
       const result = await api('/auth/dev/switch', 'POST', { user_id: userId });
       setCsrf(result.csrf_token);
-      const next = await api<Identity>('/auth/me');
+      const available = await api<WorkspaceOption[]>('/workspaces');
+      const currentWorkspace = getWorkspace() || identity?.workspace_id || '';
+      const destination =
+        available.find((item) => item.id === currentWorkspace)?.id || available[0]?.id;
+      if (!destination) throw new Error('This person is not a member of an active workspace.');
+      const next = await apiForWorkspace<Identity>(destination, '/auth/me');
+      setWorkspace(destination);
+      setWorkspaces(available);
       setIdentity(next);
       setCsrf(next.csrf_token);
       route('/');
@@ -178,14 +220,12 @@ export function App() {
             </span>
             <span class="brand-sub">THE PEOPLE BEHIND THE MAGIC</span>
           </a>
-          <div class="workspace">
-            <span class="workspace-mark">F</span>
-            <div>
-              <strong>Furry Weekend Atlanta</strong>
-              <small>Personnel workspace</small>
-            </div>
-            <span class="workspace-dot" />
-          </div>
+          <WorkspacePicker
+            value={identity.workspace_id || ''}
+            workspaces={workspaces}
+            disabled={switching}
+            onChange={(id) => void switchWorkspace(id)}
+          />
           <div class="nav-label">WORKSPACE</div>
           <nav aria-label="Main navigation">
             {nav
@@ -266,7 +306,7 @@ export function App() {
                   <kbd>↵</kbd>
                 </form>
               )}
-              <Notifications key={identity.user.id} />
+              <Notifications key={`${identity.user.id}:${identity.workspace_id || ''}`} />
               <a
                 class="topbar-avatar"
                 href={`/people?person=${identity.user.id}`}
@@ -277,32 +317,13 @@ export function App() {
             </div>
           </header>
           <AppStatus />
-          {identity.dev_mode && (
-            <div class="dev-strip">
-              <span>
-                <b>DEV MODE</b> Fictional data · development authentication
-              </span>
-              <label>
-                Viewing as{' '}
-                <select
-                  aria-label="Development identity"
-                  value={identity.user.id}
-                  disabled={switching}
-                  onChange={(e) => {
-                    void switchIdentity(e.currentTarget.value);
-                  }}
-                >
-                  {identity.identities.map((u) => (
-                    <option key={u.id} value={u.id}>
-                      {u.display_name} · {u.email.split('@')[0].replace('dev.', '')}
-                    </option>
-                  ))}
-                </select>
-              </label>
-            </div>
-          )}
+          <DevelopmentIdentity
+            identity={identity}
+            switching={switching}
+            onSwitch={(id) => void switchIdentity(id)}
+          />
           {error && <ErrorBox message={error} />}
-          <main id="main" tabIndex={-1} key={identity.user.id}>
+          <main id="main" tabIndex={-1} key={`${identity.user.id}:${identity.workspace_id || ''}`}>
             <Router
               onChange={(e) => {
                 const pathname = e.url.split('?')[0];
@@ -325,6 +346,8 @@ export function App() {
               <Schedules path="/schedules" />
               <Lists path="/lists" />
               <Settings path="/settings" />
+              <WorkspaceMembers path="/workspace-members" />
+              <WorkspaceTransfer path="/workspace-transfer" />
               <Audit path="/audit" />
               <Reports path="/reports" />
               <NotFound default />
@@ -332,7 +355,11 @@ export function App() {
           </main>
           <footer class="app-footer">
             <span>Purrsonnel · People make the magic happen.</span>
-            <span>Made for FWA {identity.dev_mode && <Badge>Development</Badge>}</span>
+            <span>
+              {workspaces.find((workspace) => workspace.id === identity.workspace_id)?.name ||
+                'Workspace'}{' '}
+              {identity.dev_mode && <Badge>Development</Badge>}
+            </span>
           </footer>
           <nav class="mobile-dock" aria-label="Quick navigation">
             {[
@@ -358,15 +385,5 @@ export function App() {
         </div>
       </div>
     </AuthContext.Provider>
-  );
-}
-function NotFound(_: { default?: boolean }) {
-  return (
-    <div class="boot">
-      <h1>This page wandered off.</h1>
-      <a class="button primary" href="/">
-        Back to overview
-      </a>
-    </div>
   );
 }

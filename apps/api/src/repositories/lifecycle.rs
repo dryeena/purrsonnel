@@ -11,10 +11,10 @@ pub(super) const PENDING_PERSON_SELECT_POSITION_POSTINGS: &str = "SELECT pos.dep
 pub(super) const DEPARTMENT_UPDATE_DEPARTMENTS: &str = "UPDATE departments SET name=COALESCE($2,name),description=COALESCE($3,description),lead_user_id=CASE WHEN $5 THEN NULL ELSE COALESCE($4,lead_user_id) END,active=COALESCE($6,active) WHERE id=$1";
 pub(super) const DEPARTMENT_SELECT_USER_DEPARTMENTS: &str = "SELECT EXISTS(SELECT 1 FROM user_departments WHERE department_id=$1 AND user_id=$2 AND ended_at IS NULL)";
 pub(super) const MEMBERS_SELECT_USER_DEPARTMENTS: &str = "SELECT jsonb_build_object('id',u.id,'display_name',u.display_name,'membership_status',m.membership_status) FROM user_departments m JOIN users u ON u.id=m.user_id WHERE m.department_id=$1 AND m.ended_at IS NULL ORDER BY u.display_name";
-pub(super) const MEMBER_ACTIVITY_SELECT_DEPARTMENTS: &str = "SELECT COALESCE(lead_user_id=$2,false) FROM departments WHERE id=$1";
+pub(super) const MEMBER_ACTIVITY_SELECT_DEPARTMENTS: &str = "SELECT COALESCE(lead_user_id=$2,false) FROM departments WHERE id=$1 AND workspace_id='00000000-0000-4000-8000-000000000001'";
 pub(super) const MEMBER_ACTIVITY_UPDATE_USER_DEPARTMENTS: &str = "UPDATE user_departments SET membership_status=$3 WHERE department_id=$1 AND user_id=$2 AND ended_at IS NULL";
 /// PostgreSQL-specific policy, projection, conflict handling, or locking workflow.
-pub(super) const DIVISION_UPDATE_DIVISIONS: &str = "UPDATE divisions SET name=COALESCE($2,name),description=COALESCE($3,description),lead_user_id=CASE WHEN $5 THEN NULL ELSE COALESCE($4,lead_user_id) END,active=COALESCE($6,active) WHERE id=$1";
+pub(super) const DIVISION_UPDATE_DIVISIONS: &str = "UPDATE divisions SET name=COALESCE($2,name),description=COALESCE($3,description),lead_user_id=CASE WHEN $5 THEN NULL ELSE COALESCE($4,lead_user_id) END,active=COALESCE($6,active) WHERE id=$1 AND workspace_id='00000000-0000-4000-8000-000000000001'";
 /// PostgreSQL-specific policy, projection, conflict handling, or locking workflow.
 pub(super) const INTERVIEW_SELECT_INTERVIEWS: &str = "SELECT pos.department_id FROM interviews i JOIN applications a ON a.id=i.application_id JOIN position_postings pos ON pos.id=a.position_posting_id WHERE i.id=$1";
 /// PostgreSQL-specific policy, projection, conflict handling, or locking workflow.
@@ -22,9 +22,9 @@ pub(super) const INTERVIEW_SELECT_PG_TIMEZONE_NAMES: &str = "SELECT EXISTS(SELEC
 /// PostgreSQL-specific policy, projection, conflict handling, or locking workflow.
 pub(super) const ADD_INTERVIEWER_SELECT_INTERVIEWS: &str = "SELECT pos.department_id FROM interviews i JOIN applications a ON a.id=i.application_id JOIN position_postings pos ON pos.id=a.position_posting_id WHERE i.id=$1";
 /// PostgreSQL-specific policy, projection, conflict handling, or locking workflow.
-pub(super) const REOPEN_SELECT_VOLUNTEER_ENTRIES: &str = "SELECT department_id,status,to_jsonb(e) AS snapshot FROM volunteer_entries e WHERE id=$1 FOR UPDATE";
+pub(super) const REOPEN_SELECT_VOLUNTEER_ENTRIES: &str = "SELECT department_id,status,to_jsonb(e) AS snapshot FROM volunteer_entries e WHERE id=$1 AND workspace_id='00000000-0000-4000-8000-000000000001' FOR UPDATE";
 /// PostgreSQL-specific policy, projection, conflict handling, or locking workflow.
-pub(super) const EDIT_ENTRY_SELECT_VOLUNTEER_ENTRIES_2: &str = "SELECT EXISTS(SELECT 1 FROM volunteer_entries WHERE volunteer_user_id=$1 AND id<>$4 AND status IN ('draft','submitted','approved') AND started_at<$3 AND ended_at>$2)";
+pub(super) const EDIT_ENTRY_SELECT_VOLUNTEER_ENTRIES_2: &str = "SELECT EXISTS(SELECT 1 FROM volunteer_entries WHERE workspace_id='00000000-0000-4000-8000-000000000001' AND volunteer_user_id=$1 AND id<>$4 AND status IN ('draft','submitted','approved') AND started_at<$3 AND ended_at>$2)";
 }
 pub async fn members_select_user_departments<C:ConnectionTrait,T:TryGetable>(db:&C,department:Uuid)->Result<Vec<T>,DbErr>{let s=Statement::from_sql_and_values(DbBackend::Postgres,postgres::MEMBERS_SELECT_USER_DEPARTMENTS,vec![department.into()]);db.query_all(s).await?.into_iter().map(|r|r.try_get_by_index(0)).collect()}
 pub async fn member_activity_select_departments<C:ConnectionTrait,T:TryGetable>(db:&C,department:Uuid,actor:Uuid)->Result<T,DbErr>{let s=Statement::from_sql_and_values(DbBackend::Postgres,postgres::MEMBER_ACTIVITY_SELECT_DEPARTMENTS,vec![department.into(),actor.into()]);db.query_one(s).await?.ok_or_else(||DbErr::RecordNotFound("Department not found".into()))?.try_get_by_index(0)}
@@ -238,6 +238,7 @@ pub async fn edit_entry_select_volunteer_entries<C: ConnectionTrait>(db: &C, p1:
     query.expr(SimpleExpr::from(Expr::col(volunteer_entries::Column::VolunteerUserId)));
     query.expr(SimpleExpr::from(Expr::col(volunteer_entries::Column::Status)));
     query.cond_where(Expr::expr(SimpleExpr::from(Expr::col(volunteer_entries::Column::Id))).eq(Expr::value(p1.clone())));
+    query.cond_where(Expr::col(Alias::new("workspace_id")).eq(uuid::Uuid::from_u128(0x00000000_0000_4000_8000_000000000001)));
     query.lock(LockType::Update);
     let statement = db.get_database_backend().build(&query);
     db.query_one(statement).await?.ok_or_else(|| DbErr::RecordNotFound("Record not found".into()))

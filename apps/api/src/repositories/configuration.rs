@@ -5,19 +5,19 @@ use sea_orm::sea_query::{Alias, Condition, Expr, Func, LockType, OnConflict, Ord
 use crate::entities::*;
 mod postgres {
 /// PostgreSQL-specific policy, projection, conflict handling, or locking workflow.
-pub(super) const GRANTS_SELECT_PERMISSION_GRANTS: &str = "SELECT to_jsonb(g)||jsonb_build_object('display_name',u.display_name) FROM permission_grants g JOIN users u ON u.id=g.user_id ORDER BY u.display_name,g.permission";
+pub(super) const GRANTS_SELECT_PERMISSION_GRANTS: &str = "SELECT to_jsonb(g)||jsonb_build_object('display_name',u.display_name) FROM permission_grants g JOIN users u ON u.id=g.user_id WHERE g.workspace_id='00000000-0000-4000-8000-000000000001' ORDER BY u.display_name,g.permission";
 /// PostgreSQL-specific policy, projection, conflict handling, or locking workflow.
-pub(super) const GRANT_SELECT_DEPARTMENTS: &str = "SELECT EXISTS(SELECT 1 FROM departments WHERE id=$1 AND active)";
+pub(super) const GRANT_SELECT_DEPARTMENTS: &str = "SELECT EXISTS(SELECT 1 FROM departments WHERE id=$1 AND active AND workspace_id='00000000-0000-4000-8000-000000000001')";
 /// PostgreSQL-specific policy, projection, conflict handling, or locking workflow.
-pub(super) const GRANT_SELECT_DIVISIONS: &str = "SELECT EXISTS(SELECT 1 FROM divisions WHERE id=$1 AND active)";
+pub(super) const GRANT_SELECT_DIVISIONS: &str = "SELECT EXISTS(SELECT 1 FROM divisions WHERE id=$1 AND active AND workspace_id='00000000-0000-4000-8000-000000000001')";
 /// PostgreSQL-specific policy, projection, conflict handling, or locking workflow.
-pub(super) const REVOKE_SELECT_PERMISSION_GRANTS: &str = "SELECT user_id,permission,scope_type,to_jsonb(g) AS data FROM permission_grants g WHERE id=$1 FOR UPDATE";
+pub(super) const REVOKE_SELECT_PERMISSION_GRANTS: &str = "SELECT user_id,permission,scope_type,to_jsonb(g) AS data FROM permission_grants g WHERE id=$1 AND workspace_id='00000000-0000-4000-8000-000000000001' FOR UPDATE";
 /// PostgreSQL-specific policy, projection, conflict handling, or locking workflow.
 pub(super) const REVOKE_SELECT_PERMISSION_GRANTS_2: &str = "SELECT count(*) FROM permission_grants g JOIN users u ON u.id=g.user_id WHERE permission='settings.manage' AND scope_type='global' AND u.status='active' AND g.id<>$1";
 /// PostgreSQL-specific policy, projection, conflict handling, or locking workflow.
-pub(super) const PROFILE_SELECT_PROFILE_FIELD_DEFINITIONS: &str = "SELECT jsonb_build_object('id',f.id,'key',f.key,'label',f.label,'type',f.type,'choices',f.choices_json,'editable_by',f.editable_by,'max_length',f.validation_json->'max_length','value',v.value_json) FROM profile_field_definitions f LEFT JOIN profile_field_values v ON v.definition_id=f.id AND v.user_id=$1 WHERE f.active AND (f.visibility<>'sensitive' OR $2 OR $3) AND (f.visibility<>'self' OR $3 OR $2) ORDER BY f.display_order,f.label";
+pub(super) const PROFILE_SELECT_PROFILE_FIELD_DEFINITIONS: &str = "SELECT jsonb_build_object('id',f.id,'key',f.key,'label',f.label,'type',f.type,'choices',f.choices_json,'editable_by',f.editable_by,'max_length',f.validation_json->'max_length','value',v.value_json) FROM profile_field_definitions f LEFT JOIN profile_field_values v ON v.definition_id=f.id AND v.user_id=$1 WHERE f.workspace_id='00000000-0000-4000-8000-000000000001' AND f.active AND (f.visibility<>'sensitive' OR $2 OR $3) AND (f.visibility<>'self' OR $3 OR $2) ORDER BY f.display_order,f.label";
 /// PostgreSQL-specific policy, projection, conflict handling, or locking workflow.
-pub(super) const TEMPLATES_SELECT_FORM_TEMPLATE_VERSIONS: &str = "SELECT to_jsonb(t)||jsonb_build_object('versions',COALESCE((SELECT jsonb_agg(to_jsonb(v) ORDER BY version_number DESC) FROM form_template_versions v WHERE v.template_id=t.id),'[]')) FROM form_templates t WHERE has_permission($1,'positions.manage',t.department_id) ORDER BY t.name";
+pub(super) const TEMPLATES_SELECT_FORM_TEMPLATE_VERSIONS: &str = "SELECT to_jsonb(t)||jsonb_build_object('versions',COALESCE((SELECT jsonb_agg(to_jsonb(v) ORDER BY version_number DESC) FROM form_template_versions v WHERE v.template_id=t.id),'[]')) FROM form_templates t WHERE t.workspace_id='00000000-0000-4000-8000-000000000001' AND has_permission($1,'positions.manage',t.department_id) ORDER BY t.name";
 /// PostgreSQL-specific policy, projection, conflict handling, or locking workflow.
 pub(super) const TEMPLATE_VERSION_INSERT_FORM_TEMPLATE_VERSIONS: &str = "INSERT INTO form_template_versions(template_id,version_number,schema_json) SELECT $1,COALESCE(max(version_number),0)+1,$2 FROM form_template_versions WHERE template_id=$1 RETURNING id";
 }
@@ -109,7 +109,7 @@ pub async fn update_profile_select_profile_field_definitions<C: ConnectionTrait>
     query.expr(SimpleExpr::from(Expr::col(profile_field_definitions::Column::Visibility)));
     query.expr(SimpleExpr::from(Expr::col(profile_field_definitions::Column::EditableBy)));
     query.expr(SimpleExpr::from(Expr::col(profile_field_definitions::Column::ValidationJson)));
-    query.cond_where(Condition::all().add(Expr::expr(SimpleExpr::from(Expr::col(profile_field_definitions::Column::Id))).eq(Expr::value(p1.clone()))).add(SimpleExpr::from(Expr::col(profile_field_definitions::Column::Active))));
+    query.cond_where(Condition::all().add(Expr::expr(SimpleExpr::from(Expr::col(profile_field_definitions::Column::Id))).eq(Expr::value(p1.clone()))).add(SimpleExpr::from(Expr::col(profile_field_definitions::Column::Active))).add(Expr::col(Alias::new("workspace_id")).eq(uuid::Uuid::from_u128(0x00000000_0000_4000_8000_000000000001))));
     let statement = db.get_database_backend().build(&query);
     db.query_one(statement).await?.ok_or_else(|| DbErr::RecordNotFound("Record not found".into()))
 }
@@ -153,6 +153,7 @@ pub async fn map_level_select_position_levels<C: ConnectionTrait, T: TryGetable>
     query.from(position_levels::Entity);
     query.expr(SimpleExpr::from(Expr::col(position_levels::Column::PersonnelLevelId)));
     query.cond_where(Expr::expr(SimpleExpr::from(Expr::col(position_levels::Column::Id))).eq(Expr::value(p1.clone())));
+    query.cond_where(Expr::col(Alias::new("workspace_id")).eq(uuid::Uuid::from_u128(0x00000000_0000_4000_8000_000000000001)));
     query.lock(LockType::Update);
     let statement = db.get_database_backend().build(&query);
     db.query_one(statement).await?.ok_or_else(|| DbErr::RecordNotFound("Record not found".into()))?.try_get_by_index(0)
@@ -180,6 +181,7 @@ pub async fn create_template_select_organization_default_questions<C: Connection
     let mut query = Query::select();
     query.from(organization_default_questions::Entity);
     query.expr(SimpleExpr::from(Func::cust(Alias::new("jsonb_build_object")).args([Expr::value("key"), SimpleExpr::from(Expr::col(organization_default_questions::Column::Key)), Expr::value("label"), SimpleExpr::from(Expr::col(organization_default_questions::Column::Label)), Expr::value("type"), SimpleExpr::from(Expr::col(organization_default_questions::Column::Type)), Expr::value("required"), SimpleExpr::from(Expr::col(organization_default_questions::Column::Required)), Expr::value("sensitive"), SimpleExpr::from(Expr::col(organization_default_questions::Column::Sensitive)), Expr::value("max_length"), SimpleExpr::from(Expr::col(organization_default_questions::Column::MaxLength))])));
+    query.cond_where(Expr::col(Alias::new("workspace_id")).eq(uuid::Uuid::from_u128(0x00000000_0000_4000_8000_000000000001)));
     query.order_by(organization_default_questions::Column::SortOrder, Order::Asc);
     let statement = db.get_database_backend().build(&query);
     db.query_all(statement).await?.into_iter().map(|row| row.try_get_by_index(0)).collect()
@@ -211,6 +213,7 @@ pub async fn template_version_select_form_templates<C: ConnectionTrait, T: TryGe
     query.from(form_templates::Entity);
     query.expr(SimpleExpr::from(Expr::col(form_templates::Column::DepartmentId)));
     query.cond_where(Expr::expr(SimpleExpr::from(Expr::col(form_templates::Column::Id))).eq(Expr::value(p1.clone())));
+    query.cond_where(Expr::col(Alias::new("workspace_id")).eq(uuid::Uuid::from_u128(0x00000000_0000_4000_8000_000000000001)));
     query.lock(LockType::Update);
     let statement = db.get_database_backend().build(&query);
     db.query_one(statement).await?.ok_or_else(|| DbErr::RecordNotFound("Record not found".into()))?.try_get_by_index(0)

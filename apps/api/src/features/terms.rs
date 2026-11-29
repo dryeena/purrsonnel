@@ -1,29 +1,293 @@
-use sea_orm::TransactionTrait;
-use axum::{extract::{State,Path},Json};
+use axum::{
+    extract::{Path, State},
+    Json,
+};
+use sea_orm::{
+    ConnectionTrait, DatabaseTransaction, DbBackend, Statement, TransactionTrait, Value as DbValue,
+};
 use serde::Deserialize;
-use serde_json::{json,Value};
+use serde_json::{json, Value};
 use uuid::Uuid;
-use crate::{AppState,auth::{Principal,hash},error::{ApiError,Result},validation};
-use super::audit;
-pub async fn applicable(State(s):State<AppState>,p:Principal)->Result<Json<Value>>{
- let rows:Vec<Value>=crate::repositories::terms::applicable_select_terms(&s.db, (p.id).to_owned()).await?;Ok(Json(json!(rows)))
+
+use crate::{
+    auth::{hash, WorkspacePrincipal},
+    error::{ApiError, Result},
+    validation, AppState,
+};
+
+fn statement(sql: &str, values: Vec<DbValue>) -> Statement {
+    Statement::from_sql_and_values(DbBackend::Postgres, sql, values)
 }
-pub async fn list(State(s):State<AppState>,p:Principal)->Result<Json<Value>>{p.require(&s,"terms.manage",None).await?;let rows:Vec<Value>=crate::repositories::terms::list_select_term_versions(&s.db).await?;Ok(Json(json!(rows)))}
-#[derive(Deserialize)]#[serde(deny_unknown_fields)]pub struct Create {pub title:String,pub audience:String,pub body_markdown:String,pub minimum_personnel_rank:Option<i32>,pub requires_volunteer:Option<bool>,pub fields:Option<Value>}
-pub async fn create(State(s):State<AppState>,p:Principal,Json(b):Json<Create>)->Result<Json<Value>>{p.require(&s,"terms.manage",None).await?;validation::text(&b.title,200)?;validation::text(&b.body_markdown,50000)?;if !["all","volunteers","personnel"].contains(&b.audience.as_str()){return Err(ApiError::bad("Invalid audience"));}let fields=b.fields.unwrap_or_else(||json!([]));if fields.as_array().is_some_and(|v|v.is_empty()){}else{validation::validate_schema(&fields)?;}let mut tx=s.db.begin().await?;let id:Uuid=crate::repositories::terms::create_insert_terms(&tx, (b.title).to_owned(), (b.audience).to_owned(), (b.minimum_personnel_rank).to_owned(), (b.requires_volunteer).to_owned(), (p.id).to_owned()).await?;let version:Uuid=crate::repositories::terms::create_insert_term_versions(&tx, (id).to_owned(), (&b.body_markdown).to_owned(), (hash(&b.body_markdown)).to_owned(), fields).await?;audit(&mut tx,p.id,"term.drafted","term",id,Value::Null,json!({"version_id":version})).await?;tx.commit().await?;Ok(Json(json!({"id":id,"version_id":version})))}
-#[derive(Deserialize)]#[serde(deny_unknown_fields)]pub struct Version {pub body_markdown:String}
-pub async fn version(State(s):State<AppState>,p:Principal,Path(id):Path<Uuid>,Json(b):Json<Version>)->Result<Json<Value>>{p.require(&s,"terms.manage",None).await?;validation::text(&b.body_markdown,50000)?;let mut tx=s.db.begin().await?;crate::repositories::terms::version_select_terms(&tx, (id).to_owned()).await?;let v:Uuid=crate::repositories::terms::version_insert_term_versions(&tx, (id).to_owned(), (&b.body_markdown).to_owned(), (hash(&b.body_markdown)).to_owned()).await?;audit(&mut tx,p.id,"term.version_drafted","term",id,Value::Null,json!({"version_id":v})).await?;tx.commit().await?;Ok(Json(json!({"id":v})))}
-#[derive(Deserialize)]pub struct Publish {pub version_id:Uuid}
-pub async fn publish(State(s):State<AppState>,p:Principal,Path(id):Path<Uuid>,Json(b):Json<Publish>)->Result<Json<Value>>{p.require(&s,"terms.manage",None).await?;let mut tx=s.db.begin().await?;crate::repositories::terms::publish_select_terms(&tx, (id).to_owned()).await?;let draft:bool=crate::repositories::terms::publish_select_term_versions(&tx, (b.version_id).to_owned(), (id).to_owned()).await?;if !draft{return Err(ApiError::conflict("Only an unpublished draft may be published"));}crate::repositories::terms::publish_update_term_versions(&tx, (id).to_owned()).await?;crate::repositories::terms::publish_update_term_versions_2(&tx, (b.version_id).to_owned(), (p.id).to_owned()).await?;audit(&mut tx,p.id,"term.published","term",id,Value::Null,json!({"version_id":b.version_id})).await?;tx.commit().await?;Ok(Json(json!({"ok":true})))}
-#[derive(Deserialize)]#[serde(deny_unknown_fields)]pub struct Sign {pub typed_name:String,pub consent:bool,pub signature_svg:String,pub answers:Value}
-pub async fn sign(State(s):State<AppState>,p:Principal,Path(id):Path<Uuid>,Json(b):Json<Sign>)->Result<Json<Value>>{validation::text(&b.typed_name,200)?;validation::signature_svg(&b.signature_svg)?;if !b.consent{return Err(ApiError::bad("Affirmative consent is required"));}let mut tx=s.db.begin().await?;
- let term:Uuid=crate::repositories::terms::sign_select_term_versions(&tx, (id).to_owned()).await?;
- crate::repositories::terms::sign_select_terms(&tx, (term).to_owned()).await?;
- let record:Value=crate::repositories::terms::sign_select_term_versions_2(&tx, (id).to_owned(), (p.id).to_owned()).await?.ok_or_else(||ApiError::conflict("This version is not currently applicable; reload the document"))?;validation::validate_answers(&record["fields"],&b.answers)?;let digest=record["digest"].as_str().ok_or_else(||ApiError::bad("Invalid policy"))?;
- let receipt:Value=crate::repositories::terms::sign_insert_term_signatures(&tx, (id).to_owned(), (p.id).to_owned(), (b.typed_name.trim()).to_owned(), digest.to_owned(), b.answers, b.signature_svg).await?.unwrap_or(Value::Null);
- if !receipt.is_null(){audit(&mut tx,p.id,"term.signed","term_version",id,Value::Null,json!({"method":"authenticated_clickwrap_typed_name"})).await?;}
- let receipt=if receipt.is_null(){crate::repositories::terms::sign_select_term_signatures(&tx, (id).to_owned(), (p.id).to_owned()).await?}else{receipt};tx.commit().await?;Ok(Json(receipt))
+
+async fn audit(
+    tx: &DatabaseTransaction,
+    actor: &WorkspacePrincipal,
+    action: &str,
+    kind: &str,
+    id: Uuid,
+    detail: Value,
+) -> Result<()> {
+    tx.execute(statement(
+        "INSERT INTO audit_events(workspace_id,actor_user_id,action,resource_type,resource_id,after_json) VALUES($1,$2,$3,$4,$5,$6)",
+        vec![actor.workspace_id.into(), actor.id.into(), action.to_owned().into(), kind.to_owned().into(), id.into(), detail.into()],
+    )).await?;
+    Ok(())
 }
-pub async fn compliance(State(s):State<AppState>,p:Principal)->Result<Json<Value>>{
- let rows:Vec<Value>=crate::repositories::terms::compliance_select_users(&s.db, (p.id).to_owned()).await?;Ok(Json(json!(rows)))
+
+pub async fn applicable(
+    State(state): State<AppState>,
+    actor: WorkspacePrincipal,
+) -> Result<Json<Value>> {
+    let rows = state.db.query_all(statement(
+        r#"SELECT jsonb_build_object('id',t.id,'title',t.title,'audience',t.audience,
+           'version_id',v.id,'version_number',v.version_number,'body_markdown',v.body_markdown,
+           'body_sha256',v.body_sha256,'fields',v.form_schema_json,'published_at',v.published_at,
+           'signed_at',sig.consented_at,'typed_name',sig.typed_name,'answers',sig.answers_json,'signature_svg',sig.signature_svg)
+           FROM terms t JOIN term_versions v ON v.term_id=t.id AND v.published_at IS NOT NULL AND v.superseded_at IS NULL
+           LEFT JOIN term_signatures sig ON sig.term_version_id=v.id AND sig.user_id=$1
+           WHERE t.workspace_id=$2 AND applicable_workspace_term(t.id,$1,$2) ORDER BY t.title,t.id"#,
+        vec![actor.id.into(), actor.workspace_id.into()],
+    )).await?;
+    let records: Vec<Value> = rows
+        .into_iter()
+        .map(|row| row.try_get_by_index(0))
+        .collect::<std::result::Result<_, _>>()?;
+    Ok(Json(json!(records)))
+}
+
+pub async fn list(State(state): State<AppState>, actor: WorkspacePrincipal) -> Result<Json<Value>> {
+    actor.require(&state, "terms.manage", None).await?;
+    let rows = state.db.query_all(statement(
+        r#"SELECT to_jsonb(t)||jsonb_build_object('versions',COALESCE(
+             (SELECT jsonb_agg(to_jsonb(v) ORDER BY version_number DESC) FROM term_versions v WHERE v.term_id=t.id),'[]'))
+           FROM terms t WHERE t.workspace_id=$1 ORDER BY t.title,t.id"#,
+        vec![actor.workspace_id.into()],
+    )).await?;
+    let records: Vec<Value> = rows
+        .into_iter()
+        .map(|row| row.try_get_by_index(0))
+        .collect::<std::result::Result<_, _>>()?;
+    Ok(Json(json!(records)))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Create {
+    pub title: String,
+    pub audience: String,
+    pub body_markdown: String,
+    pub minimum_personnel_rank: Option<i32>,
+    pub requires_volunteer: Option<bool>,
+    pub fields: Option<Value>,
+}
+
+pub async fn create(
+    State(state): State<AppState>,
+    actor: WorkspacePrincipal,
+    Json(body): Json<Create>,
+) -> Result<Json<Value>> {
+    actor.require(&state, "terms.manage", None).await?;
+    validation::text(&body.title, 200)?;
+    validation::text(&body.body_markdown, 50000)?;
+    if !["all", "volunteers", "personnel"].contains(&body.audience.as_str()) {
+        return Err(ApiError::bad("Invalid audience"));
+    }
+    let fields = body.fields.unwrap_or_else(|| json!([]));
+    if !fields.as_array().is_some_and(|items| items.is_empty()) {
+        validation::validate_schema(&fields)?;
+    }
+    let tx = state.db.begin().await?;
+    let id: Uuid = tx.query_one(statement(
+        "INSERT INTO terms(workspace_id,title,audience,minimum_personnel_rank,requires_volunteer,created_by) VALUES($1,$2,$3,$4,$5,$6) RETURNING id",
+        vec![actor.workspace_id.into(),body.title.into(),body.audience.into(),body.minimum_personnel_rank.into(),body.requires_volunteer.into(),actor.id.into()],
+    )).await?.ok_or_else(ApiError::missing)?.try_get_by_index(0)?;
+    let version: Uuid = crate::repositories::terms::create_insert_term_versions(
+        &tx,
+        id,
+        body.body_markdown.clone(),
+        hash(&body.body_markdown),
+        fields,
+    )
+    .await?;
+    audit(
+        &tx,
+        &actor,
+        "term.drafted",
+        "term",
+        id,
+        json!({"version_id":version}),
+    )
+    .await?;
+    tx.commit().await?;
+    Ok(Json(json!({"id":id,"version_id":version})))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Version {
+    pub body_markdown: String,
+}
+
+pub async fn version(
+    State(state): State<AppState>,
+    actor: WorkspacePrincipal,
+    Path(id): Path<Uuid>,
+    Json(body): Json<Version>,
+) -> Result<Json<Value>> {
+    actor.require(&state, "terms.manage", None).await?;
+    validation::text(&body.body_markdown, 50000)?;
+    let tx = state.db.begin().await?;
+    tx.query_one(statement(
+        "SELECT id FROM terms WHERE id=$1 AND workspace_id=$2 FOR UPDATE",
+        vec![id.into(), actor.workspace_id.into()],
+    ))
+    .await?
+    .ok_or_else(ApiError::missing)?;
+    let version: Uuid = tx.query_one(statement(
+        r#"INSERT INTO term_versions(term_id,version_number,body_markdown,body_sha256,form_schema_json)
+           SELECT $1,COALESCE(max(version_number),0)+1,$2,$3,
+             COALESCE((SELECT form_schema_json FROM term_versions WHERE term_id=$1 ORDER BY version_number DESC LIMIT 1),'[]'::jsonb)
+           FROM term_versions WHERE term_id=$1 RETURNING id"#,
+        vec![id.into(),body.body_markdown.clone().into(),hash(&body.body_markdown).into()],
+    )).await?.ok_or_else(ApiError::missing)?.try_get_by_index(0)?;
+    audit(
+        &tx,
+        &actor,
+        "term.version_drafted",
+        "term",
+        id,
+        json!({"version_id":version}),
+    )
+    .await?;
+    tx.commit().await?;
+    Ok(Json(json!({"id":version})))
+}
+
+#[derive(Deserialize)]
+pub struct Publish {
+    pub version_id: Uuid,
+}
+
+pub async fn publish(
+    State(state): State<AppState>,
+    actor: WorkspacePrincipal,
+    Path(id): Path<Uuid>,
+    Json(body): Json<Publish>,
+) -> Result<Json<Value>> {
+    actor.require(&state, "terms.manage", None).await?;
+    let tx = state.db.begin().await?;
+    tx.query_one(statement(
+        "SELECT id FROM terms WHERE id=$1 AND workspace_id=$2 FOR UPDATE",
+        vec![id.into(), actor.workspace_id.into()],
+    ))
+    .await?
+    .ok_or_else(ApiError::missing)?;
+    let draft: bool =
+        crate::repositories::terms::publish_select_term_versions(&tx, body.version_id, id).await?;
+    if !draft {
+        return Err(ApiError::conflict(
+            "Only an unpublished draft may be published",
+        ));
+    }
+    crate::repositories::terms::publish_update_term_versions(&tx, id).await?;
+    crate::repositories::terms::publish_update_term_versions_2(&tx, body.version_id, actor.id)
+        .await?;
+    audit(
+        &tx,
+        &actor,
+        "term.published",
+        "term",
+        id,
+        json!({"version_id":body.version_id}),
+    )
+    .await?;
+    tx.commit().await?;
+    Ok(Json(json!({"ok":true})))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Sign {
+    pub typed_name: String,
+    pub consent: bool,
+    pub signature_svg: String,
+    pub answers: Value,
+}
+
+pub async fn sign(
+    State(state): State<AppState>,
+    actor: WorkspacePrincipal,
+    Path(id): Path<Uuid>,
+    Json(body): Json<Sign>,
+) -> Result<Json<Value>> {
+    validation::text(&body.typed_name, 200)?;
+    validation::signature_svg(&body.signature_svg)?;
+    if !body.consent {
+        return Err(ApiError::bad("Affirmative consent is required"));
+    }
+    let tx = state.db.begin().await?;
+    // Lock the policy while checking the current version so publication cannot race a signature.
+    tx.query_one(statement(
+        "SELECT t.id FROM terms t JOIN term_versions v ON v.term_id=t.id WHERE v.id=$1 AND t.workspace_id=$2 FOR SHARE OF t",
+        vec![id.into(),actor.workspace_id.into()],
+    )).await?.ok_or_else(ApiError::missing)?;
+    let row=tx.query_one(statement(
+        "SELECT jsonb_build_object('digest',v.body_sha256,'fields',v.form_schema_json) FROM term_versions v WHERE v.id=$1 AND v.published_at IS NOT NULL AND v.superseded_at IS NULL AND applicable_workspace_term(v.term_id,$2,$3)",
+        vec![id.into(),actor.id.into(),actor.workspace_id.into()],
+    )).await?.ok_or_else(||ApiError::conflict("This version is not currently applicable; reload the document"))?;
+    let record: Value = row.try_get_by_index(0)?;
+    validation::validate_answers(&record["fields"], &body.answers)?;
+    let digest = record["digest"]
+        .as_str()
+        .ok_or_else(|| ApiError::bad("Invalid policy"))?;
+    let receipt: Option<Value> = crate::repositories::terms::sign_insert_term_signatures(
+        &tx,
+        id,
+        actor.id,
+        body.typed_name.trim().to_owned(),
+        digest.to_owned(),
+        body.answers,
+        body.signature_svg,
+    )
+    .await?;
+    if receipt.is_some() {
+        audit(
+            &tx,
+            &actor,
+            "term.signed",
+            "term_version",
+            id,
+            json!({"method":"drawn_signature"}),
+        )
+        .await?;
+    }
+    let receipt = match receipt {
+        Some(receipt) => receipt,
+        None => crate::repositories::terms::sign_select_term_signatures(&tx, id, actor.id).await?,
+    };
+    tx.commit().await?;
+    Ok(Json(receipt))
+}
+
+pub async fn compliance(
+    State(state): State<AppState>,
+    actor: WorkspacePrincipal,
+) -> Result<Json<Value>> {
+    let rows=state.db.query_all(statement(
+        r#"SELECT jsonb_build_object('user_id',u.id,'display_name',u.display_name,'term_id',t.id,
+           'title',t.title,'version_number',v.version_number,'signed_at',sig.consented_at)
+           FROM users u JOIN workspace_memberships m ON m.user_id=u.id AND m.workspace_id=$2
+           JOIN terms t ON t.workspace_id=m.workspace_id
+           JOIN term_versions v ON v.term_id=t.id AND v.published_at IS NOT NULL AND v.superseded_at IS NULL
+           LEFT JOIN term_signatures sig ON sig.term_version_id=v.id AND sig.user_id=u.id
+           WHERE u.status='active' AND visible_workspace_person($1,$2,u.id,'terms.read_compliance')
+             AND applicable_workspace_term(t.id,u.id,$2)
+           ORDER BY u.display_name,t.title LIMIT 1000"#,
+        vec![actor.id.into(),actor.workspace_id.into()],
+    )).await?;
+    let records: Vec<Value> = rows
+        .into_iter()
+        .map(|row| row.try_get_by_index(0))
+        .collect::<std::result::Result<_, _>>()?;
+    Ok(Json(json!(records)))
 }

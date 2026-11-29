@@ -223,10 +223,10 @@ describe('schedules', () => {
       </AuthContext.Provider>,
     );
     const slots = await screen.findAllByRole('button', { name: /^Add shift / });
-    expect(slots).toHaveLength(168);
-    fireEvent.click(slots[0]);
+    expect(slots).toHaveLength(336);
+    fireEvent.click(slots[7]);
     const starts = screen.getByLabelText(/^Starts/) as HTMLInputElement;
-    expect(starts.value).toMatch(/T00:00$/);
+    expect(starts.value).toMatch(/T00:30$/);
   });
   it('copies the last created shift into a Shift-clicked time slot', async () => {
     const lead = {

@@ -41,3 +41,4 @@ pub mod notification_preferences;
 pub mod request_follow_ups;
 pub mod request_activity;
 pub mod people_directory;
+pub mod workspace_people_directory;

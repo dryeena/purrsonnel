@@ -16,6 +16,7 @@ async fn main()->Result<(),Box<dyn std::error::Error>>{
   let tx=db.begin().await?;
   repositories::startup::main_select_policy(&tx).await?;
   repositories::startup::main_select_policy_2(&tx).await?;
+  repositories::startup::seed_workspace_memberships(&tx).await?;
   tx.commit().await?;
  }
  let listener=tokio::net::TcpListener::bind(&config.bind).await?;

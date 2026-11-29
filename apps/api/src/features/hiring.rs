@@ -83,7 +83,7 @@ pub async fn finalize(State(s):State<AppState>,p:Principal,Path(id):Path<Uuid>,J
  let mut tx=s.db.begin().await?;let row=crate::repositories::hiring::finalize_select_applications(&tx, (id).to_owned()).await?;
  let dept:Uuid=row.try_get("", "department_id")?;p.require(&s,"interviews.finalize",Some(dept)).await?;
  if row.try_get::<Uuid>("", "hiring_owner_user_id")?!=p.id{p.require(&s,"interviews.finalize",None).await?;}
- if let Some(prev)=crate::repositories::hiring::finalize_select_application_final_decisions(&tx, (b.idempotency_key).to_owned()).await?{if prev.try_get::<Uuid>("", "application_id")?==id&&prev.try_get::<Uuid>("", "decided_by_user_id")?==p.id&&prev.try_get::<String>("", "decision")?==b.decision&&prev.try_get::<String>("", "reason")?==b.reason{return Ok(Json(json!({"ok":true,"replayed":true})));}return Err(ApiError::conflict("Idempotency key was already used"));}
+ if let Some(prev)=crate::repositories::hiring::finalize_select_application_final_decisions(&tx, (b.idempotency_key).to_owned()).await?{if prev.try_get::<Uuid>("", "application_id")?==id&&prev.try_get::<Uuid>("", "decided_by_user_id")?==p.id&&prev.try_get::<String>("", "decision")?==b.decision&&prev.try_get::<String>("", "reason")?==b.reason{let status=if b.decision=="approve"{"approved"}else{"rejected"};return Ok(Json(json!({"ok":true,"status":status,"replayed":true})));}return Err(ApiError::conflict("Idempotency key was already used"));}
  if !["submitted","screening","interviewing","offered"].contains(&row.try_get::<String>("", "status")?.as_str()){return Err(ApiError::conflict("This application cannot be finalized"));}
  let user:Uuid=row.try_get("", "applicant_user_id")?;
  if b.decision=="approve"{
@@ -91,6 +91,7 @@ pub async fn finalize(State(s):State<AppState>,p:Principal,Path(id):Path<Uuid>,J
   crate::repositories::hiring::finalize_select_users(&tx, (user).to_owned()).await?;
   // Preserve higher existing rank and identity state; never grant permissions or a login.
   crate::repositories::hiring::finalize_update_users(&tx, (user).to_owned(), (level).to_owned()).await?;
+  crate::repositories::workspaces::sync_legacy_membership(&tx,user).await?;
   crate::repositories::hiring::finalize_insert_user_departments(&tx, (user).to_owned(), (dept).to_owned()).await?;
  }
  crate::repositories::hiring::finalize_insert_application_final_decisions(&tx, (id).to_owned(), (&b.decision).to_owned(), (p.id).to_owned(), (b.reason).to_owned(), (b.idempotency_key).to_owned()).await?;

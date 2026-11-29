@@ -9,12 +9,14 @@ import type { Row } from '../../types/api';
 
 import { ApplicationDetails } from './application-details';
 import { Finalize } from './finalize-dialog';
+import { ScheduleInterview } from './schedule-interview';
 
 export function Applications(_: { path?: string }) {
   const me = useAuth();
   const { data, error, loading } = useData<Row[]>('/applications?page_size=100');
   const [detail, setDetail] = useState<string | null>(null);
   const [final, setFinal] = useState<Row | null>(null);
+  const [schedule, setSchedule] = useState<Row | null>(null);
   const [status, setStatus] = useState('');
   const inProgress = new URLSearchParams(location.search).get('in_progress') === '1';
   const rows = data?.filter(
@@ -95,6 +97,16 @@ export function Applications(_: { path?: string }) {
                         <button type="button" class="text-link" onClick={() => setDetail(a.id)}>
                           View answers
                         </button>
+                        {can(me, 'interviews.manage') &&
+                          ['submitted', 'screening', 'interviewing'].includes(a.status) && (
+                            <button
+                              type="button"
+                              class="button secondary small-button"
+                              onClick={() => setSchedule(a)}
+                            >
+                              Schedule interview
+                            </button>
+                          )}
                         {(a.hiring_owner_user_id === me.user.id ||
                           global(me, 'interviews.finalize')) &&
                           ['submitted', 'screening', 'interviewing', 'offered'].includes(
@@ -123,6 +135,7 @@ export function Applications(_: { path?: string }) {
       </Panel>
       {detail && <ApplicationDetails id={detail} onClose={() => setDetail(null)} />}{' '}
       {final && <Finalize application={final} onClose={() => setFinal(null)} />}
+      {schedule && <ScheduleInterview application={schedule} onClose={() => setSchedule(null)} />}
     </>
   );
 }

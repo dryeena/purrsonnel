@@ -6,6 +6,8 @@ use serde::{Deserialize, Serialize};
 #[sea_orm(table_name = "user_service_years")]
 pub struct Model {
     #[sea_orm(primary_key, auto_increment = false)]
+    pub workspace_id: Uuid,
+    #[sea_orm(primary_key, auto_increment = false)]
     pub user_id: Uuid,
     #[sea_orm(primary_key, auto_increment = false)]
     pub year: i32,

@@ -1,13 +1,41 @@
 import { act, render, screen } from '@testing-library/preact';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
-import { refresh, useData } from '../src/lib/api';
+import { refresh, setWorkspace, useData } from '../src/lib/api';
 function Probe({ path }: { path: string }) {
   const { data, error, loading } = useData<{ name: string }>(path);
   return <div>{loading ? 'Loading' : error || data?.name}</div>;
 }
-afterEach(() => vi.unstubAllGlobals());
+afterEach(() => {
+  setWorkspace('');
+  vi.unstubAllGlobals();
+});
 describe('query lifecycle', () => {
+  it('clears old workspace data and ignores an in-flight response after switching', async () => {
+    let finishOld: (value: Response) => void = () => {};
+    let calls = 0;
+    vi.stubGlobal(
+      'fetch',
+      vi.fn().mockImplementation(() => {
+        calls += 1;
+        if (calls === 1) return Promise.resolve(new Response('{"name":"FWA record"}'));
+        if (calls === 2)
+          return new Promise<Response>((resolve) => {
+            finishOld = resolve;
+          });
+        return Promise.resolve(new Response('{"name":"NYFF record"}'));
+      }),
+    );
+    render(<Probe path="/entry" />);
+    expect(await screen.findByText('FWA record')).toBeVisible();
+    act(() => refresh());
+    act(() => setWorkspace('00000000-0000-4000-8000-000000000002'));
+    expect(screen.queryByText('FWA record')).not.toBeInTheDocument();
+    expect(await screen.findByText('NYFF record')).toBeVisible();
+    await act(async () => finishOld(new Response('{"name":"Stale FWA record"}')));
+    expect(screen.queryByText('Stale FWA record')).not.toBeInTheDocument();
+    expect(screen.getByText('NYFF record')).toBeVisible();
+  });
   it('keeps the current record visible during a background refresh', async () => {
     let resolveNext: (value: Response) => void = () => {};
     const fetcher = vi

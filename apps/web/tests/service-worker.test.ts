@@ -93,6 +93,13 @@ describe('public-only offline behavior', () => {
   });
 });
 describe('phone alerts', () => {
+  it('retains the workspace for a request notification', () => {
+    const w = worker();
+    const url =
+      '/requests?id=11111111-1111-4111-8111-111111111111&workspace=22222222-2222-4222-8222-222222222222';
+    w.handlers.push({ data: { json: () => ({ url }) }, waitUntil: vi.fn() });
+    expect(w.self.registration.showNotification.mock.calls[0][1].data.url).toBe(url);
+  });
   it.each(['request_update', 'request_reminder', 'request_escalated'])(
     'uses a generic message for %s instead of private payload text',
     (kind) => {
@@ -134,6 +141,9 @@ describe('phone alerts', () => {
     'javascript:alert(1)',
     '/api/v1/users',
     '/requests?id=not-an-id',
+    '/requests?id=11111111-1111-4111-8111-111111111111&workspace=invalid',
+    '/requests?id=11111111-1111-4111-8111-111111111111&next=https://evil.example',
+    '/requests?id=11111111-1111-4111-8111-111111111111&id=22222222-2222-4222-8222-222222222222',
   ])('rejects notification destination %s', (url) => {
     const w = worker();
     w.handlers.push({ data: { json: () => ({ url }) }, waitUntil: vi.fn() });

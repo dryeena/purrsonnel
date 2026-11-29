@@ -23,16 +23,12 @@ import { InterviewEditor } from '../lifecycle';
 
 import { Finalize } from './finalize-dialog';
 import { Notes } from './notes-dialog';
+import { ScheduleInterview } from './schedule-interview';
 
 export function Interviews(_: { path?: string }) {
   const me = useAuth();
   const { data, error, loading } = useData<Row[]>('/interviews?page_size=100');
-  const { data: apps } = useData<Row[]>('/applications?page_size=100');
-  const { data: people } = useData<Row>(
-    can(me, 'interviews.manage') ? '/users?page_size=100' : null,
-  );
   const [schedule, setSchedule] = useState(false);
-  const [panel, setPanel] = useState<string[]>([]);
   const [recommend, setRecommend] = useState<Row | null>(null);
   const [final, setFinal] = useState<Row | null>(null);
   const [notes, setNotes] = useState<Row | null>(null);
@@ -103,8 +99,8 @@ export function Interviews(_: { path?: string }) {
                   ))}
                 </div>
                 <p class="small-note">
-                  Recommendations inform the hiring owner. They don’t automatically decide the
-                  outcome.
+                  Panel members record recommendations here. The hiring owner or HR makes the final
+                  application decision.
                 </p>
                 <div class="row-actions">
                   <InterviewEditor interview={i} />
@@ -125,7 +121,7 @@ export function Interviews(_: { path?: string }) {
                     ) && (
                       <button
                         type="button"
-                        class="text-link"
+                        class="button primary small-button"
                         onClick={() =>
                           setFinal({
                             id: i.application_id,
@@ -134,7 +130,7 @@ export function Interviews(_: { path?: string }) {
                           })
                         }
                       >
-                        Final decision →
+                        Make final decision
                       </button>
                     )}
                 </div>
@@ -149,80 +145,7 @@ export function Interviews(_: { path?: string }) {
           </Empty>
         </Panel>
       )}
-      {schedule && (
-        <Modal title="Schedule an interview" onClose={() => setSchedule(false)} wide>
-          <div class="detail-section">
-            <h3>Interview panel</h3>
-            <p class="muted">
-              Members must have explicit interview decision permission in this department.
-            </p>
-            <div class="checkbox-grid">
-              {people?.items.map((u: Row) => (
-                <label key={u.id} class="check-field">
-                  <input
-                    type="checkbox"
-                    checked={panel.includes(u.id)}
-                    onChange={(e) =>
-                      setPanel(
-                        e.currentTarget.checked
-                          ? [...panel, u.id]
-                          : panel.filter((id) => id !== u.id),
-                      )
-                    }
-                  />
-                  {u.display_name}
-                </label>
-              ))}
-            </div>
-          </div>
-          <Form
-            fields={[
-              {
-                name: 'application_id',
-                label: 'Application',
-                type: 'select',
-                required: true,
-                options: apps
-                  ?.filter((a) => ['submitted', 'screening', 'interviewing'].includes(a.status))
-                  .map((a) => ({ value: a.id, label: `${a.applicant_name} · ${a.position}` })),
-              },
-              {
-                name: 'scheduled_start_at',
-                label: 'Start (your device timezone)',
-                type: 'datetime-local',
-                required: true,
-              },
-              {
-                name: 'scheduled_end_at',
-                label: 'End (your device timezone)',
-                type: 'datetime-local',
-                required: true,
-              },
-              {
-                name: 'timezone',
-                label: 'Display timezone (IANA)',
-                required: true,
-                value: 'America/New_York',
-              },
-              { name: 'location_label', label: 'Location', required: true },
-              { name: 'location_url', label: 'HTTPS meeting link', type: 'url' },
-            ]}
-            submit="Schedule interview"
-            onSubmit={async (b) => {
-              await api('/interviews', 'POST', {
-                ...b,
-                scheduled_start_at: new Date(b.scheduled_start_at).toISOString(),
-                scheduled_end_at: new Date(b.scheduled_end_at).toISOString(),
-                location_url: b.location_url || null,
-                panel,
-              });
-              setSchedule(false);
-              setPanel([]);
-              refresh();
-            }}
-          />
-        </Modal>
-      )}
+      {schedule && <ScheduleInterview onClose={() => setSchedule(false)} />}
       {recommend && (
         <Modal
           title={`Recommendation · ${recommend.applicant_name}`}

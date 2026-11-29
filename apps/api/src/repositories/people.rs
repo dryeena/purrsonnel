@@ -5,11 +5,11 @@ use sea_orm::sea_query::{Alias, Condition, Expr, Func, LockType, OnConflict, Ord
 use crate::entities::*;
 mod postgres {
 /// PostgreSQL-specific policy, projection, conflict handling, or locking workflow.
-pub(super) const GET_SELECT_MANAGER_RELATIONSHIPS: &str = "SELECT jsonb_build_object('id',u.id,'display_name',u.display_name,'department_id',r.department_id) FROM manager_relationships r JOIN users u ON u.id=r.manager_user_id WHERE r.direct_user_id=$1 AND r.ended_at IS NULL";
+pub(super) const GET_SELECT_MANAGER_RELATIONSHIPS: &str = "SELECT jsonb_build_object('id',u.id,'display_name',u.display_name,'department_id',r.department_id) FROM manager_relationships r JOIN users u ON u.id=r.manager_user_id WHERE r.direct_user_id=$1 AND r.workspace_id='00000000-0000-4000-8000-000000000001' AND r.ended_at IS NULL";
 /// PostgreSQL-specific policy, projection, conflict handling, or locking workflow.
-pub(super) const UPDATE_WITH_MANAGER_RELATIONSHIPS: &str = "WITH RECURSIVE chain(id) AS (SELECT $1::uuid UNION SELECT r.direct_user_id FROM manager_relationships r JOIN chain c ON r.manager_user_id=c.id WHERE r.ended_at IS NULL) SELECT EXISTS(SELECT 1 FROM chain WHERE id=$2)";
+pub(super) const UPDATE_WITH_MANAGER_RELATIONSHIPS: &str = "WITH RECURSIVE chain(id) AS (SELECT $1::uuid UNION SELECT r.direct_user_id FROM manager_relationships r JOIN chain c ON r.manager_user_id=c.id WHERE r.workspace_id='00000000-0000-4000-8000-000000000001' AND r.ended_at IS NULL) SELECT EXISTS(SELECT 1 FROM chain WHERE id=$2)";
 /// PostgreSQL-specific policy, projection, conflict handling, or locking workflow.
-pub(super) const DIRECTS_SELECT_PEOPLE_DIRECTORY: &str = "SELECT to_jsonb(d) FROM people_directory d JOIN manager_relationships r ON r.direct_user_id=d.id WHERE r.manager_user_id=$1 AND r.ended_at IS NULL AND (d.id=$2 OR visible_person($2,d.id,'people.read') OR $1=$2)";
+pub(super) const DIRECTS_SELECT_PEOPLE_DIRECTORY: &str = "SELECT to_jsonb(d) FROM people_directory d JOIN manager_relationships r ON r.direct_user_id=d.id WHERE r.manager_user_id=$1 AND r.workspace_id='00000000-0000-4000-8000-000000000001' AND r.ended_at IS NULL AND (d.id=$2 OR visible_person($2,d.id,'people.read') OR $1=$2)";
 }
 
 pub async fn get_select_people_directory<C: ConnectionTrait, T: TryGetable>(db: &C, p1: impl Into<Value>) -> Result<T, DbErr> {
@@ -100,7 +100,7 @@ pub async fn update_update_user_departments<C: ConnectionTrait>(db: &C, p1: impl
     query.table(user_departments::Entity);
     query.value(user_departments::Column::EndedAt, Expr::current_timestamp());
     query.value(user_departments::Column::IsPrimary, Expr::value(false));
-    query.cond_where(Condition::all().add(Expr::expr(SimpleExpr::from(Expr::col(user_departments::Column::UserId))).eq(Expr::value(p1.clone()))).add(Expr::expr(SimpleExpr::from(Expr::col(user_departments::Column::EndedAt))).is_null()));
+    query.cond_where(Condition::all().add(Expr::expr(SimpleExpr::from(Expr::col(user_departments::Column::UserId))).eq(Expr::value(p1.clone()))).add(Expr::expr(SimpleExpr::from(Expr::col(user_departments::Column::EndedAt))).is_null()).add(Expr::col(Alias::new("workspace_id")).eq(uuid::Uuid::from_u128(0x00000000_0000_4000_8000_000000000001))));
     let statement = db.get_database_backend().build(&query);
     db.execute(statement).await
 }
@@ -131,7 +131,7 @@ pub async fn update_update_manager_relationships<C: ConnectionTrait>(db: &C, p1:
     let mut query = Query::update();
     query.table(manager_relationships::Entity);
     query.value(manager_relationships::Column::EndedAt, Expr::current_timestamp());
-    query.cond_where(Condition::all().add(Expr::expr(SimpleExpr::from(Expr::col(manager_relationships::Column::DirectUserId))).eq(Expr::value(p1.clone()))).add(Expr::expr(SimpleExpr::from(Expr::col(manager_relationships::Column::EndedAt))).is_null()));
+    query.cond_where(Condition::all().add(Expr::expr(SimpleExpr::from(Expr::col(manager_relationships::Column::DirectUserId))).eq(Expr::value(p1.clone()))).add(Expr::expr(SimpleExpr::from(Expr::col(manager_relationships::Column::EndedAt))).is_null()).add(Expr::col(Alias::new("workspace_id")).eq(uuid::Uuid::from_u128(0x00000000_0000_4000_8000_000000000001))));
     let statement = db.get_database_backend().build(&query);
     db.execute(statement).await
 }
@@ -148,7 +148,7 @@ pub async fn update_update_manager_relationships_2<C: ConnectionTrait>(db: &C, p
     let mut query = Query::update();
     query.table(manager_relationships::Entity);
     query.value(manager_relationships::Column::EndedAt, Expr::current_timestamp());
-    query.cond_where(Condition::all().add(Expr::expr(SimpleExpr::from(Expr::col(manager_relationships::Column::DirectUserId))).eq(Expr::value(p1.clone()))).add(Expr::expr(SimpleExpr::from(Expr::col(manager_relationships::Column::EndedAt))).is_null()));
+    query.cond_where(Condition::all().add(Expr::expr(SimpleExpr::from(Expr::col(manager_relationships::Column::DirectUserId))).eq(Expr::value(p1.clone()))).add(Expr::expr(SimpleExpr::from(Expr::col(manager_relationships::Column::EndedAt))).is_null()).add(Expr::col(Alias::new("workspace_id")).eq(uuid::Uuid::from_u128(0x00000000_0000_4000_8000_000000000001))));
     let statement = db.get_database_backend().build(&query);
     db.execute(statement).await
 }

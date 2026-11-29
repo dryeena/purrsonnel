@@ -22,7 +22,9 @@ import { api } from '../../services/api-client';
 import type { Row } from '../../types/api';
 import { AddPersonButton } from '../lifecycle';
 
+import { BulkEdit } from './bulk-edit';
 import { Person } from './person-details';
+import { ProfileFieldManager } from './profile-field-manager';
 
 export function People(incoming: { path?: string; q?: string; person?: string; self?: string }) {
   const me = useAuth();
@@ -35,6 +37,7 @@ export function People(incoming: { path?: string; q?: string; person?: string; s
   const [order, setOrder] = useState('asc');
   const [page, setPage] = useState(1);
   const [selected, setSelected] = useState<string[]>([]);
+  const [bulkEdit, setBulkEdit] = useState(false);
   const [person, setPerson] = useState<string | null>(
     params.get('person') || (params.has('self') ? me.user.id : null),
   );
@@ -120,6 +123,7 @@ export function People(incoming: { path?: string; q?: string; person?: string; s
             Bulk actions
           </a>
         )}
+        {can(me, 'people.bulk_update') && <ProfileFieldManager />}
         <AddPersonButton />
       </PageHead>
       <Panel>
@@ -185,9 +189,9 @@ export function People(incoming: { path?: string; q?: string; person?: string; s
               Clear
             </button>
             {can(me, 'people.bulk_update') && (
-              <a class="text-link" href="/lists">
-                Review bulk actions →
-              </a>
+              <button type="button" class="text-link" onClick={() => setBulkEdit(true)}>
+                Edit selected people
+              </button>
             )}
           </div>
         )}
@@ -206,7 +210,13 @@ export function People(incoming: { path?: string; q?: string; person?: string; s
                       aria-label="Select current page"
                       checked={data.items.every((u: Row) => selected.includes(u.id))}
                       onChange={(e) =>
-                        setSelected(e.currentTarget.checked ? data.items.map((u: Row) => u.id) : [])
+                        setSelected(
+                          e.currentTarget.checked
+                            ? Array.from(
+                                new Set([...selected, ...data.items.map((u: Row) => u.id)]),
+                              )
+                            : selected.filter((id) => !data.items.some((u: Row) => u.id === id)),
+                        )
                       }
                     />
                   </th>
@@ -328,6 +338,15 @@ export function People(incoming: { path?: string; q?: string; person?: string; s
         </div>
       </Panel>
       {person && <Person id={person} onClose={() => setPerson(null)} />}{' '}
+      {bulkEdit && (
+        <BulkEdit
+          ids={selected}
+          onClose={(applied) => {
+            setBulkEdit(false);
+            if (applied) setSelected([]);
+          }}
+        />
+      )}
       {save && (
         <Modal title="Save this people view" onClose={() => setSave(false)}>
           <p class="modal-description">Keep these search and filter criteria as a private list.</p>

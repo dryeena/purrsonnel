@@ -11,9 +11,9 @@ pub(super) const RECIPIENTS_SELECT_USERS: &str = "SELECT jsonb_build_object('id'
 /// PostgreSQL-specific policy, projection, conflict handling, or locking workflow.
 pub(super) const CREATE_SELECT_USERS: &str = "SELECT u.id FROM users u JOIN user_departments m ON m.user_id=u.id WHERE m.department_id=$1 AND m.ended_at IS NULL AND u.status='active' AND u.id<>$2 ORDER BY u.id FOR SHARE OF u,m";
 /// PostgreSQL-specific policy, projection, conflict handling, or locking workflow.
-pub(super) const LIST_SELECT_REQUEST_RECIPIENTS: &str = "SELECT (to_jsonb(r)-'payload_sha256'-'idempotency_key')||jsonb_build_object('sender_name',sender.display_name,'recipient_name',COALESCE(target.display_name,d.name),'assigned_to_name',assignee.display_name,'is_recipient',EXISTS(SELECT 1 FROM request_recipients rr WHERE rr.request_id=r.id AND rr.user_id=$1),'recipient_count',(SELECT count(*) FROM request_recipients rr WHERE rr.request_id=r.id),'push_delivery',CASE WHEN r.sender_user_id=$1 THEN (SELECT jsonb_build_object('queued',count(*) FILTER(WHERE pd.status IN ('pending','processing')),'sent',count(*) FILTER(WHERE pd.status='sent'),'failed',count(*) FILTER(WHERE pd.status IN ('failed','expired'))) FROM push_deliveries pd JOIN notifications n ON n.id=pd.notification_id WHERE n.payload_json->>'request_id'=r.id::text) ELSE NULL END) FROM service_requests r JOIN users sender ON sender.id=r.sender_user_id LEFT JOIN users target ON target.id=r.recipient_user_id LEFT JOIN departments d ON d.id=r.recipient_department_id LEFT JOIN users assignee ON assignee.id=r.assigned_to_user_id WHERE (r.sender_user_id=$1 OR EXISTS(SELECT 1 FROM request_recipients rr WHERE rr.request_id=r.id AND rr.user_id=$1)) AND ($4='all' OR ($4='sent' AND r.sender_user_id=$1) OR ($4='inbox' AND EXISTS(SELECT 1 FROM request_recipients rr WHERE rr.request_id=r.id AND rr.user_id=$1))) AND ($5='all' OR ($5='active' AND r.status IN ('open','accepted')) OR r.status=$5) AND (r.title ILIKE $6 OR r.body ILIKE $6) ORDER BY r.created_at DESC,r.id LIMIT $2 OFFSET $3";
+pub(super) const LIST_SELECT_REQUEST_RECIPIENTS: &str = "SELECT (to_jsonb(r)-'payload_sha256'-'idempotency_key')||jsonb_build_object('sender_name',sender.display_name,'recipient_name',COALESCE(target.display_name,d.name),'assigned_to_name',assignee.display_name,'is_recipient',EXISTS(SELECT 1 FROM request_recipients rr WHERE rr.request_id=r.id AND rr.user_id=$1),'recipient_count',(SELECT count(*) FROM request_recipients rr WHERE rr.request_id=r.id),'push_delivery',CASE WHEN r.sender_user_id=$1 THEN (SELECT jsonb_build_object('queued',count(*) FILTER(WHERE pd.status IN ('pending','processing')),'sent',count(*) FILTER(WHERE pd.status='sent'),'failed',count(*) FILTER(WHERE pd.status IN ('failed','expired'))) FROM push_deliveries pd JOIN notifications n ON n.id=pd.notification_id WHERE n.payload_json->>'request_id'=r.id::text) ELSE NULL END) FROM service_requests r JOIN users sender ON sender.id=r.sender_user_id LEFT JOIN users target ON target.id=r.recipient_user_id LEFT JOIN departments d ON d.id=r.recipient_department_id LEFT JOIN users assignee ON assignee.id=r.assigned_to_user_id WHERE r.workspace_id=$7 AND (r.sender_user_id=$1 OR EXISTS(SELECT 1 FROM request_recipients rr WHERE rr.request_id=r.id AND rr.user_id=$1)) AND ($4='all' OR ($4='sent' AND r.sender_user_id=$1) OR ($4='inbox' AND EXISTS(SELECT 1 FROM request_recipients rr WHERE rr.request_id=r.id AND rr.user_id=$1))) AND ($5='all' OR ($5='active' AND r.status IN ('open','accepted')) OR r.status=$5) AND (r.title ILIKE $6 OR r.body ILIKE $6) ORDER BY r.created_at DESC,r.id LIMIT $2 OFFSET $3";
 /// PostgreSQL-specific policy, projection, conflict handling, or locking workflow.
-pub(super) const GET_SELECT_REQUEST_RECIPIENTS: &str = "SELECT (to_jsonb(r)-'payload_sha256'-'idempotency_key')||jsonb_build_object('sender_name',u.display_name,'recipient_name',COALESCE(target.display_name,d.name),'assigned_to_name',a.display_name,'is_recipient',EXISTS(SELECT 1 FROM request_recipients rr WHERE rr.request_id=r.id AND rr.user_id=$2)) FROM service_requests r JOIN users u ON u.id=r.sender_user_id LEFT JOIN users target ON target.id=r.recipient_user_id LEFT JOIN departments d ON d.id=r.recipient_department_id LEFT JOIN users a ON a.id=r.assigned_to_user_id WHERE r.id=$1 AND (r.sender_user_id=$2 OR EXISTS(SELECT 1 FROM request_recipients rr WHERE rr.request_id=r.id AND rr.user_id=$2))";
+pub(super) const GET_SELECT_REQUEST_RECIPIENTS: &str = "SELECT (to_jsonb(r)-'payload_sha256'-'idempotency_key')||jsonb_build_object('sender_name',u.display_name,'recipient_name',COALESCE(target.display_name,d.name),'assigned_to_name',a.display_name,'is_recipient',EXISTS(SELECT 1 FROM request_recipients rr WHERE rr.request_id=r.id AND rr.user_id=$2)) FROM service_requests r JOIN users u ON u.id=r.sender_user_id LEFT JOIN users target ON target.id=r.recipient_user_id LEFT JOIN departments d ON d.id=r.recipient_department_id LEFT JOIN users a ON a.id=r.assigned_to_user_id WHERE r.id=$1 AND r.workspace_id=$3 AND (r.sender_user_id=$2 OR EXISTS(SELECT 1 FROM request_recipients rr WHERE rr.request_id=r.id AND rr.user_id=$2))";
 /// PostgreSQL-specific policy, projection, conflict handling, or locking workflow.
 pub(super) const RESPOND_SELECT_REQUEST_RECIPIENTS: &str = "SELECT EXISTS(SELECT 1 FROM request_recipients WHERE request_id=$1 AND user_id=$2)";
 /// PostgreSQL-specific policy, projection, conflict handling, or locking workflow.
@@ -102,25 +102,25 @@ pub async fn create_insert_request_recipients<C: ConnectionTrait>(db: &C, p1: im
     db.execute(statement).await
 }
 
-pub async fn list_select_request_recipients<C: ConnectionTrait, T: TryGetable>(db: &C, p1: impl Into<Value>, p2: impl Into<Value>, p3: impl Into<Value>, p4: impl Into<Value>, p5: impl Into<Value>, p6: impl Into<Value>) -> Result<Vec<T>, DbErr> {
+pub async fn list_select_request_recipients<C: ConnectionTrait, T: TryGetable>(db: &C, p1: impl Into<Value>, p2: impl Into<Value>, p3: impl Into<Value>, p4: impl Into<Value>, p5: impl Into<Value>, p6: impl Into<Value>, workspace: uuid::Uuid) -> Result<Vec<T>, DbErr> {
     let p1: Value = p1.into();
     let p2: Value = p2.into();
     let p3: Value = p3.into();
     let p4: Value = p4.into();
     let p5: Value = p5.into();
     let p6: Value = p6.into();
-    let statement = Statement::from_sql_and_values(DbBackend::Postgres, postgres::LIST_SELECT_REQUEST_RECIPIENTS, vec![p1, p2, p3, p4, p5, p6]);
+    let statement = Statement::from_sql_and_values(DbBackend::Postgres, postgres::LIST_SELECT_REQUEST_RECIPIENTS, vec![p1, p2, p3, p4, p5, p6, workspace.into()]);
     db.query_all(statement).await?.into_iter().map(|row| row.try_get_by_index(0)).collect()
 }
 
-pub async fn get_select_request_recipients<C: ConnectionTrait, T: TryGetable>(db: &C, p1: impl Into<Value>, p2: impl Into<Value>) -> Result<T, DbErr> {
+pub async fn get_select_request_recipients<C: ConnectionTrait, T: TryGetable>(db: &C, p1: impl Into<Value>, p2: impl Into<Value>, workspace: uuid::Uuid) -> Result<T, DbErr> {
     let p1: Value = p1.into();
     let p2: Value = p2.into();
-    let statement = Statement::from_sql_and_values(DbBackend::Postgres, postgres::GET_SELECT_REQUEST_RECIPIENTS, vec![p1, p2]);
+    let statement = Statement::from_sql_and_values(DbBackend::Postgres, postgres::GET_SELECT_REQUEST_RECIPIENTS, vec![p1, p2, workspace.into()]);
     db.query_one(statement).await?.ok_or_else(|| DbErr::RecordNotFound("Record not found".into()))?.try_get_by_index(0)
 }
 
-pub async fn respond_select_service_requests<C: ConnectionTrait>(db: &C, p1: impl Into<Value>) -> Result<QueryResult, DbErr> {
+pub async fn respond_select_service_requests<C: ConnectionTrait>(db: &C, p1: impl Into<Value>, workspace: uuid::Uuid) -> Result<QueryResult, DbErr> {
     let p1: Value = p1.into();
     let mut query = Query::select();
     query.from(service_requests::Entity);
@@ -129,6 +129,7 @@ pub async fn respond_select_service_requests<C: ConnectionTrait>(db: &C, p1: imp
     query.expr(SimpleExpr::from(Expr::col(service_requests::Column::AssignedToUserId)));
     query.expr(SimpleExpr::from(Expr::col(service_requests::Column::Urgency)));
     query.cond_where(Expr::expr(SimpleExpr::from(Expr::col(service_requests::Column::Id))).eq(Expr::value(p1.clone())));
+    query.cond_where(Expr::col(Alias::new("workspace_id")).eq(workspace));
     query.lock(LockType::Update);
     let statement = db.get_database_backend().build(&query);
     db.query_one(statement).await?.ok_or_else(|| DbErr::RecordNotFound("Record not found".into()))

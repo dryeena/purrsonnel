@@ -9,7 +9,7 @@ pub(super) const DASHBOARD_SELECT_SERVICE_REQUESTS: &str = "SELECT jsonb_build_o
 /// PostgreSQL-specific policy, projection, conflict handling, or locking workflow.
 pub(super) const DASHBOARD_SELECT_DEPARTMENTS: &str = "SELECT jsonb_build_object('name',d.name,'count',count(m.id)) FROM departments d LEFT JOIN user_departments m ON m.department_id=d.id AND m.ended_at IS NULL WHERE has_permission($1,'people.read',d.id) GROUP BY d.id ORDER BY count(m.id) DESC";
 /// PostgreSQL-specific policy, projection, conflict handling, or locking workflow.
-pub(super) const AUDIT_SELECT_AUDIT_EVENTS: &str = "SELECT to_jsonb(e)||jsonb_build_object('actor_name',u.display_name) FROM audit_events e LEFT JOIN users u ON u.id=e.actor_user_id ORDER BY e.created_at DESC,e.id DESC LIMIT $1 OFFSET $2";
+pub(super) const AUDIT_SELECT_AUDIT_EVENTS: &str = "SELECT to_jsonb(e)||jsonb_build_object('actor_name',u.display_name) FROM audit_events e LEFT JOIN users u ON u.id=e.actor_user_id WHERE e.workspace_id='00000000-0000-4000-8000-000000000001' ORDER BY e.created_at DESC,e.id DESC LIMIT $1 OFFSET $2";
 }
 
 pub async fn dashboard_select_service_requests<C: ConnectionTrait, T: TryGetable>(db: &C, p1: impl Into<Value>) -> Result<T, DbErr> {

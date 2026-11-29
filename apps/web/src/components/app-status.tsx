@@ -37,8 +37,11 @@ export function AppStatus() {
         return;
       try {
         const url = new URL(event.data.url);
-        if (url.origin === location.origin && url.pathname === '/requests' && confirmNavigation())
-          route(url.pathname + url.search);
+        if (url.origin === location.origin && url.pathname === '/requests' && confirmNavigation()) {
+          // Reload links with a workspace so authentication validates the new context first.
+          if (url.searchParams.has('workspace')) location.assign(url.pathname + url.search);
+          else route(url.pathname + url.search);
+        }
       } catch {
         // Ignore malformed notification URLs; navigation must stay on the current page.
       }

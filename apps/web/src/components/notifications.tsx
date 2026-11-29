@@ -64,7 +64,13 @@ export function Notifications() {
                       /^[0-9a-f-]{36}$/i.test(n.payload_json.request_id) && (
                         <a
                           class="text-link"
-                          href={`/requests?id=${n.payload_json.request_id}`}
+                          href={`/requests?id=${n.payload_json.request_id}${
+                            /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(
+                              n.payload_json.workspace_id || '',
+                            )
+                              ? `&workspace=${n.payload_json.workspace_id}`
+                              : ''
+                          }`}
                           onClick={() => setOpen(false)}
                         >
                           View request →
