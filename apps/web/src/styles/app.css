@@ -320,6 +320,7 @@ main:focus {
   color: #817186;
 }
 .workspace {
+  position: relative;
   display: flex;
   gap: 10px;
   align-items: center;
@@ -344,19 +345,32 @@ main:focus {
   min-width: 0;
   flex: 1;
 }
-.workspace-choice select {
+.workspace select {
+  position: absolute;
+  inset: 0;
   width: 100%;
-  border: 0;
-  background: transparent;
-  color: var(--ink);
-  font: inherit;
-  font-size: 12px;
-  font-weight: 650;
-  padding: 2px 0;
+  height: 100%;
+  opacity: 0;
+  cursor: pointer;
+}
+.workspace select:disabled {
+  cursor: wait;
+}
+.workspace:focus-within {
+  outline: 2px solid var(--plum);
+  outline-offset: 2px;
+}
+.workspace-chevron {
+  color: var(--plum);
+  font-size: 20px;
+  line-height: 1;
 }
 .workspace strong {
   display: block;
-  font-size: 10px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 12px;
 }
 .workspace small {
   display: block;

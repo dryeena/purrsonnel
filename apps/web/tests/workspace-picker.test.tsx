@@ -15,9 +15,14 @@ it('shows available workspaces and reports the chosen workspace', () => {
       ]}
     />,
   );
-  expect(screen.getByLabelText('Workspace')).toHaveValue('fwa');
-  fireEvent.change(screen.getByLabelText('Workspace'), { target: { value: 'nyff' } });
+  const picker = screen.getByLabelText('Workspace');
+  expect(picker).toHaveValue('fwa');
+  const name = screen.getByText('FWA', { selector: 'strong' });
+  expect(name).toBeVisible();
+  expect(name.closest('label')).toContainElement(picker);
+  fireEvent.change(picker, { target: { value: 'nyff' } });
   expect(change).toHaveBeenCalledWith('nyff');
+  expect(picker).toHaveValue('fwa');
 });
 
 it('disables selection while access is being checked', () => {
