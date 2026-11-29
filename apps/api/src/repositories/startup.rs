@@ -25,7 +25,9 @@ pub async fn seed_workspace_memberships<C: ConnectionTrait>(db: &C) -> Result<Ex
     // Only newly seeded identities receive initial roles. Restarting must not
     // restore an administrator whose access has subsequently been removed.
     let statement = Statement::from_string(DbBackend::Postgres, r#"
-        WITH added AS (
+        WITH removed AS (
+            DELETE FROM permission_grants WHERE permission <> 'settings.manage'
+        ), added AS (
             INSERT INTO workspace_memberships
                 (workspace_id, user_id, personnel_level_id, primary_department_id, volunteer_eligible, status, role)
             SELECT '00000000-0000-4000-8000-000000000001', u.id,

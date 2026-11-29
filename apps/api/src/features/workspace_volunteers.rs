@@ -79,9 +79,6 @@ pub async fn create(
     actor: WorkspacePrincipal,
     Json(body): Json<Entry>,
 ) -> Result<Json<Value>> {
-    actor
-        .require(&state, "volunteer.time.submit", Some(body.department_id))
-        .await?;
     let minutes = validate_entry(&state, &body)?;
     let tx = state.db.begin().await?;
     if !eligible(&tx, &actor).await? {
@@ -114,9 +111,6 @@ pub async fn edit(
     Path(id): Path<Uuid>,
     Json(body): Json<Entry>,
 ) -> Result<Json<Value>> {
-    actor
-        .require(&state, "volunteer.time.submit", Some(body.department_id))
-        .await?;
     let minutes = validate_entry(&state, &body)?;
     let tx = state.db.begin().await?;
     // Check ownership before eligibility so another person's draft is never editable.
@@ -187,13 +181,6 @@ async fn transition(
     if row.try_get::<Uuid>("", "volunteer_user_id")? != actor.id {
         return Err(ApiError::forbidden());
     }
-    actor
-        .require(
-            &state,
-            "volunteer.time.submit",
-            Some(row.try_get("", "department_id")?),
-        )
-        .await?;
     let current: String = row.try_get("", "status")?;
     if (status == "submitted" && current != "draft")
         || (status == "withdrawn" && !["draft", "submitted"].contains(&current.as_str()))

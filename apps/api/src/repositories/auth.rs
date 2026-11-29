@@ -123,10 +123,6 @@ pub async fn me_select_people_directory<C: ConnectionTrait, T: TryGetable>(db: &
 pub async fn me_select_permission_grants<C: ConnectionTrait, T: TryGetable>(db: &C, p1: impl Into<Value>, workspace: uuid::Uuid) -> Result<Vec<T>, DbErr> {
     let p1: Value = p1.into();
     let statement = Statement::from_sql_and_values(DbBackend::Postgres,r#"
-      SELECT jsonb_build_object('permission',g.permission,'scope_type',g.scope_type,'scope_id',g.scope_id)
-      FROM permission_grants g JOIN workspace_memberships m ON m.user_id=g.user_id AND m.workspace_id=g.workspace_id AND m.status='active'
-      WHERE g.user_id=$1 AND g.workspace_id=$2 AND g.permission NOT IN ('settings.manage','workspace.roles.manage')
-      UNION
       SELECT jsonb_build_object('permission',capability,'scope_type','global','scope_id',NULL)
       FROM unnest(ARRAY['requests.send','people.read','people.edit','people.bulk_update','people.read_sensitive',
         'organization.manage','terms.manage','terms.read_compliance','volunteer.time.submit','volunteer.time.approve',

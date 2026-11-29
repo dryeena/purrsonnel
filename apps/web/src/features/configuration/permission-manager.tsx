@@ -1,4 +1,4 @@
-﻿import { Action, Badge, Form, Icon, Panel } from '../../components/ui';
+import { Badge, Form, Panel } from '../../components/ui';
 import { useData } from '../../hooks/use-data';
 import { refresh } from '../../lib/events';
 import { humanize } from '../../lib/text';
@@ -64,35 +64,6 @@ export function PermissionManager() {
         })}
       </div>
       {error && <p class="error-box">{error}</p>}
-      {!!data?.items.length && (
-        <>
-          <h3>Existing individual exceptions</h3>
-          <p class="small-note">These existing grants still apply until revoked.</p>
-          <div class="permission-list">
-            {data.items.map((grant: Row) => (
-              <div key={grant.id}>
-                <div>
-                  <strong>{grant.display_name}</strong>
-                  <small>{humanize(grant.permission)}</small>
-                </div>
-                <Badge>{grant.scope_type}</Badge>
-                <Action
-                  className="icon-button"
-                  action={async () => {
-                    await api(`/permission-grants/${grant.id}`, 'DELETE');
-                    refresh();
-                  }}
-                >
-                  <Icon name="close" size={14} />
-                  <span class="sr-only">
-                    Revoke {humanize(grant.permission)} from {grant.display_name}
-                  </span>
-                </Action>
-              </div>
-            ))}
-          </div>
-        </>
-      )}
     </Panel>
   );
 }

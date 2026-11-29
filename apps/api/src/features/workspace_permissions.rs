@@ -158,10 +158,15 @@ pub async fn grant(
     actor: WorkspacePrincipal,
     Json(body): Json<Grant>,
 ) -> Result<Json<Value>> {
+    actor.require(&state, "settings.manage", None).await?;
+    if body.permission != "settings.manage" {
+        return Err(ApiError::bad(
+            "Ordinary permissions are configured by personnel rank",
+        ));
+    }
     if actor.workspace_id == ORIGINAL {
         return configuration::grant(State(state), Principal { id: actor.id }, Json(body)).await;
     }
-    actor.require(&state, "settings.manage", None).await?;
     if !PERMISSIONS.contains(&body.permission.as_str())
         || body.permission == "settings.manage"
         || !["global", "department", "division"].contains(&body.scope_type.as_str())

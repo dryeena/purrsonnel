@@ -83,7 +83,7 @@ async fn completed_work_skips_all_scheduled_notifications(db:PgPool){
 async fn escalation_rechecks_revoked_sender_scope_and_retains_original_audience(db:PgPool){
  let h=Harness::new(db).await;let hr=h.login().await;let lead=h.switch(&hr,"lead").await;let id=request(&h,&lead).await;let target=h.id("volunteer").await;
  let(status,result,_)=h.request("PUT",&format!("/requests/{id}/follow-up"),Some(&lead),json!({"escalation_at":chrono::Utc::now()+chrono::Duration::hours(1),"escalation_user_id":target})).await;assert_eq!(status,StatusCode::OK,"{result}");
- sqlx::query("DELETE FROM permission_grants WHERE user_id=$1 AND permission='requests.send'").bind(h.id("lead").await).execute(&h.db).await.unwrap();
+ sqlx::query("DELETE FROM workspace_permission_thresholds WHERE permission='requests.send' AND workspace_id='00000000-0000-4000-8000-000000000001'").execute(&h.db).await.unwrap();
  sqlx::query("UPDATE request_follow_ups SET escalation_at=now()-interval '1 minute' WHERE request_id=$1").bind(id).execute(&h.db).await.unwrap();process_due(&state(&h)).await.unwrap();
  let count:i64=sqlx::query_scalar("SELECT count(*) FROM request_recipients WHERE request_id=$1").bind(id).fetch_one(&h.db).await.unwrap();assert_eq!(count,1);
  let count:i64=sqlx::query_scalar("SELECT count(*) FROM notifications WHERE type='request_escalated'").fetch_one(&h.db).await.unwrap();assert_eq!(count,0);

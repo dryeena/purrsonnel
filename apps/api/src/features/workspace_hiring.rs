@@ -48,6 +48,21 @@ fn sql(query: &str, values: Vec<sea_orm::Value>) -> Statement {
     Statement::from_sql_and_values(DbBackend::Postgres, query, values)
 }
 
+async fn require_application_access(
+    state: &AppState,
+    actor: &WorkspacePrincipal,
+    department: Uuid,
+) -> Result<()> {
+    let volunteer: bool = state.db.query_one(sql("SELECT EXISTS(SELECT 1 FROM workspace_memberships m JOIN users u ON u.id=m.user_id WHERE m.workspace_id=$1 AND m.user_id=$2 AND m.status='active' AND m.volunteer_eligible AND m.personnel_level_id IS NULL AND u.status='active' AND u.myfwa_id IS NOT NULL)",vec![actor.workspace_id.into(),actor.id.into()])).await?.ok_or_else(ApiError::forbidden)?.try_get_by_index(0)?;
+    if volunteer {
+        Ok(())
+    } else {
+        actor
+            .require(state, "applications.submit", Some(department))
+            .await
+    }
+}
+
 pub async fn templates(
     State(state): State<AppState>,
     actor: WorkspacePrincipal,
@@ -460,9 +475,7 @@ pub async fn apply(
     let tx = state.db.begin().await?;
     let row=tx.query_one(sql("SELECT department_id FROM position_postings WHERE id=$1 AND workspace_id=$2 AND status='open' AND (closes_at IS NULL OR closes_at>now()) FOR SHARE",vec![body.position_posting_id.into(),actor.workspace_id.into()])).await?.ok_or_else(ApiError::missing)?;
     let department: Uuid = row.try_get_by_index(0)?;
-    actor
-        .require(&state, "applications.submit", Some(department))
-        .await?;
+    require_application_access(&state, &actor, department).await?;
     let row=tx.query_one(sql("INSERT INTO applications(position_posting_id,applicant_user_id,answers_json) VALUES($1,$2,$3) RETURNING id",vec![body.position_posting_id.into(),actor.id.into(),body.answers_json.into()])).await?.ok_or_else(ApiError::missing)?;
     let id: Uuid = row.try_get_by_index(0)?;
     super::audit_workspace(
@@ -506,13 +519,7 @@ pub async fn submit_application(
     if row.try_get::<Uuid>("", "applicant_user_id")? != actor.id {
         return Err(ApiError::forbidden());
     }
-    actor
-        .require(
-            &state,
-            "applications.submit",
-            Some(row.try_get("", "department_id")?),
-        )
-        .await?;
+    require_application_access(&state, &actor, row.try_get("", "department_id")?).await?;
     if row.try_get::<String>("", "status")? != "draft"
         || row.try_get::<String>("", "posting_status")? != "open"
         || row
@@ -819,7 +826,9 @@ pub async fn finalize(
         .require(&state, "interviews.finalize", Some(department))
         .await?;
     if row.try_get::<Uuid>("", "hiring_owner_user_id")? != actor.id {
-        actor.require(&state, "interviews.finalize", None).await?;
+        actor
+            .require(&state, "workspace.roles.manage", None)
+            .await?;
     }
     if let Some(previous)=tx.query_one(sql("SELECT application_id,decided_by_user_id,decision,reason FROM application_final_decisions WHERE idempotency_key=$1",vec![body.idempotency_key.into()])).await? {
         if previous.try_get::<Uuid>("","application_id")?==id && previous.try_get::<Uuid>("","decided_by_user_id")?==actor.id && previous.try_get::<String>("","decision")?==body.decision && previous.try_get::<String>("","reason")?==body.reason {

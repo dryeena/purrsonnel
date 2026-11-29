@@ -27,7 +27,7 @@ fn seaorm_errors_do_not_expose_query_values_to_api_clients(){
 async fn seaorm_migrations_bootstrap_once_and_register_all_versions(db:PgPool){
  let orm=sea_orm::SqlxPostgresConnector::from_sqlx_postgres_pool(db);
  migrations::up(&orm).await.unwrap();migrations::up(&orm).await.unwrap();
- assert_eq!(migrations::Migrator::get_applied_migrations(&orm).await.unwrap().len(),11);
+ assert_eq!(migrations::Migrator::get_applied_migrations(&orm).await.unwrap().len(),12);
  let columns=orm.query_all(sea_orm::Statement::from_string(DbBackend::Postgres,"SELECT column_name FROM information_schema.columns WHERE table_name='term_versions'")).await.unwrap();
  assert!(columns.iter().any(|row|row.try_get::<String>("","column_name").unwrap()=="form_schema_json"));
  let profile_columns=orm.query_all(sea_orm::Statement::from_string(DbBackend::Postgres,"SELECT column_name FROM information_schema.columns WHERE table_name='profile_field_definitions'")).await.unwrap();
@@ -97,6 +97,22 @@ async fn workspace_relationships_reject_cross_workspace_department_and_event_lin
  assert!(sqlx::query("INSERT INTO manager_relationships(workspace_id,manager_user_id,direct_user_id,department_id) VALUES($1,$2,$3,$4)").bind(other).bind(manager).bind(user).bind(first).execute(&db).await.is_err());
 }
 #[sqlx::test(migrations=false)]
+async fn individual_grants_do_not_bypass_workspace_rank(db: PgPool) {
+ let orm=sea_orm::SqlxPostgresConnector::from_sqlx_postgres_pool(db.clone());
+ migrations::up(&orm).await.unwrap();
+ let workspace=Uuid::parse_str("00000000-0000-4000-8000-000000000001").unwrap();
+ let low:Uuid=sqlx::query_scalar("INSERT INTO personnel_levels(workspace_id,slug,label,rank) VALUES($1,'junior','Junior',10) RETURNING id").bind(workspace).fetch_one(&db).await.unwrap();
+ let user:Uuid=sqlx::query_scalar("INSERT INTO users(display_name,status) VALUES('Person','active') RETURNING id").fetch_one(&db).await.unwrap();
+ sqlx::query("INSERT INTO workspace_memberships(workspace_id,user_id,personnel_level_id) VALUES($1,$2,$3)").bind(workspace).bind(user).bind(low).execute(&db).await.unwrap();
+ sqlx::query("INSERT INTO workspace_permission_thresholds(workspace_id,permission,minimum_rank) VALUES($1,'people.edit',20)").bind(workspace).execute(&db).await.unwrap();
+ sqlx::query("INSERT INTO permission_grants(workspace_id,user_id,permission,scope_type) VALUES($1,$2,'people.edit','global')").bind(workspace).bind(user).execute(&db).await.unwrap();
+ let allowed=||sqlx::query_scalar::<_,bool>("SELECT has_workspace_permission($1,$2,'people.edit',NULL)").bind(user).bind(workspace).fetch_one(&db);
+ assert!(!allowed().await.unwrap());
+ sqlx::query("UPDATE workspace_permission_thresholds SET minimum_rank=10 WHERE workspace_id=$1 AND permission='people.edit'").bind(workspace).execute(&db).await.unwrap();
+ assert!(allowed().await.unwrap());
+}
+
+#[sqlx::test(migrations=false)]
 async fn workspace_permissions_do_not_cross_membership_or_workspace_boundaries(db:PgPool){
  let orm=sea_orm::SqlxPostgresConnector::from_sqlx_postgres_pool(db.clone());migrations::up(&orm).await.unwrap();
  let first=Uuid::parse_str("00000000-0000-4000-8000-000000000001").unwrap();
@@ -106,7 +122,7 @@ async fn workspace_permissions_do_not_cross_membership_or_workspace_boundaries(d
  let user:Uuid=sqlx::query_scalar("INSERT INTO users(display_name,status,personnel_level_id) VALUES('Shared','active',$1) RETURNING id").bind(level).fetch_one(&db).await.unwrap();
  assert!(sqlx::query("INSERT INTO workspace_memberships(workspace_id,user_id,personnel_level_id) VALUES($1,$2,$3)").bind(second).bind(user).bind(level).execute(&db).await.is_err());
  sqlx::query("INSERT INTO workspace_memberships(workspace_id,user_id,personnel_level_id) VALUES($1,$2,$3),($4,$2,$5)").bind(first).bind(user).bind(level).bind(second).bind(second_level).execute(&db).await.unwrap();
- sqlx::query("INSERT INTO permission_grants(user_id,permission,scope_type,workspace_id) VALUES($1,'people.edit','global',$2)").bind(user).bind(first).execute(&db).await.unwrap();
+ sqlx::query("INSERT INTO workspace_permission_thresholds(workspace_id,permission,minimum_rank) VALUES($1,'people.edit',20)").bind(first).execute(&db).await.unwrap();
  let check=|ws|sqlx::query_scalar::<_,bool>("SELECT has_workspace_permission($1,$2,'people.edit',NULL)").bind(user).bind(ws).fetch_one(&db);
  assert!(check(first).await.unwrap());assert!(!check(second).await.unwrap());
  sqlx::query("INSERT INTO workspace_permission_thresholds(workspace_id,permission,minimum_rank) VALUES($1,'people.edit',20)").bind(second).execute(&db).await.unwrap();
@@ -211,6 +227,11 @@ async fn development_load_fixture_is_repeatable_and_shares_exactly_forty_people(
  assert_eq!((fwa_count,nyff_count,shared),(500,50,40));
  let sys:i64=sqlx::query_scalar("SELECT count(*) FROM system_administrators").fetch_one(&db).await.unwrap();assert_eq!(sys,2);
  let shared_hr:i64=sqlx::query_scalar("SELECT count(*) FROM workspace_memberships a JOIN workspace_memberships b ON b.user_id=a.user_id WHERE a.workspace_id=$1 AND b.workspace_id=$2 AND a.role='hr' AND b.role='hr'").bind(fwa).bind(nyff).fetch_one(&db).await.unwrap();assert_eq!(shared_hr,1);
+ sqlx::query("INSERT INTO workspace_permission_thresholds(workspace_id,permission,minimum_rank) VALUES($1,'people.read',30)").bind(fwa).execute(&db).await.unwrap();
+ for _ in 0..2 {sqlx::raw_sql(include_str!("../fixtures/demo_rank_permissions.sql")).execute(&db).await.unwrap();}
+ let preserved:i32=sqlx::query_scalar("SELECT minimum_rank FROM workspace_permission_thresholds WHERE workspace_id=$1 AND permission='people.read'").bind(fwa).fetch_one(&db).await.unwrap();assert_eq!(preserved,30);
+ let levels:i64=sqlx::query_scalar("SELECT count(*) FROM personnel_levels WHERE workspace_id=$1 AND rank IN (10,20,30)").bind(nyff).fetch_one(&db).await.unwrap();assert_eq!(levels,3);
+ let configured:i64=sqlx::query_scalar("SELECT count(*) FROM workspace_permission_thresholds WHERE workspace_id IN ($1,$2)").bind(fwa).bind(nyff).fetch_one(&db).await.unwrap();assert_eq!(configured,20);
  let areas:i64=sqlx::query_scalar("SELECT count(*) FROM departments WHERE workspace_id=$1 AND name IN ('Gaming','Panels and Workshops','Vendor Hall')").bind(fwa).fetch_one(&db).await.unwrap();assert_eq!(areas,3);
  let overlap:i64=sqlx::query_scalar("SELECT count(*) FROM workspace_memberships WHERE volunteer_eligible AND personnel_level_id IS NOT NULL").fetch_one(&db).await.unwrap();assert_eq!(overlap,0);
  let separate:i64=sqlx::query_scalar("SELECT count(*) FROM workspace_memberships a JOIN workspace_memberships b ON b.user_id=a.user_id JOIN departments x ON x.id=a.primary_department_id JOIN departments y ON y.id=b.primary_department_id WHERE a.workspace_id=$1 AND b.workspace_id=$2 AND x.workspace_id=$1 AND y.workspace_id=$2").bind(fwa).bind(nyff).fetch_one(&db).await.unwrap();assert_eq!(separate,40);
