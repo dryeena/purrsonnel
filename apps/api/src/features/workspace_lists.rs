@@ -21,7 +21,29 @@ pub struct Preview {
     operation: Value,
 }
 
-async fn validate_operation(db: &impl ConnectionTrait, workspace: Uuid, operation: &Value) -> Result<Option<Value>> {
+async fn validate_operation(
+    db: &impl ConnectionTrait,
+    workspace: Uuid,
+    operation: &Value,
+) -> Result<Option<Value>> {
+    if operation["field"] == "primary_department_id" || operation["field"] == "personnel_level_id" {
+        let id = Uuid::parse_str(operation["value"].as_str().unwrap_or(""))
+            .map_err(|_| ApiError::bad("Choose an active workspace option"))?;
+        let query = if operation["field"] == "primary_department_id" {
+            "SELECT EXISTS(SELECT 1 FROM departments WHERE id=$1 AND workspace_id=$2 AND active)"
+        } else {
+            "SELECT EXISTS(SELECT 1 FROM personnel_levels WHERE id=$1 AND workspace_id=$2 AND active)"
+        };
+        let valid: bool = db
+            .query_one(sql(query, vec![id.into(), workspace.into()]))
+            .await?
+            .ok_or_else(ApiError::missing)?
+            .try_get_by_index(0)?;
+        if !valid {
+            return Err(ApiError::bad("Choose an active workspace option"));
+        }
+        return Ok(None);
+    }
     if operation["field"] != "profile_field" {
         lists::validate_operation(operation)?;
         return Ok(None);
@@ -192,21 +214,28 @@ pub async fn preview(
 ) -> Result<Json<Value>> {
     actor.require(&state, "people.bulk_update", None).await?;
     let definition = validate_operation(&state.db, actor.workspace_id, &body.operation).await?;
+    if body.operation["field"] == "primary_department_id"
+        || body.operation["field"] == "personnel_level_id"
+    {
+        actor.require(&state, "people.edit", None).await?;
+    }
     let (filter, rows) = match (body.filter, body.user_ids) {
         (Some(filter), None) => {
             let rows = targets(&state.db, &actor, &filter, "people.edit").await?;
             (filter, rows)
-        },
+        }
         (None, Some(ids)) if !ids.is_empty() && ids.len() <= 250 => {
             let unique: std::collections::HashSet<_> = ids.iter().copied().collect();
-            if unique.len() != ids.len() { return Err(ApiError::bad("Select each person only once")); }
+            if unique.len() != ids.len() {
+                return Err(ApiError::bad("Select each person only once"));
+            }
             let mut rows = Vec::new();
             for id in &ids {
                 let row = state.db.query_one(sql("SELECT to_jsonb(d)||jsonb_build_object('membership_snapshot',to_jsonb(m),'identity_updated_at',u.updated_at) FROM workspace_people_directory d JOIN workspace_memberships m ON m.workspace_id=d.workspace_id AND m.user_id=d.id JOIN users u ON u.id=d.id WHERE d.workspace_id=$1 AND d.id=$2 AND visible_workspace_person($3,$1,d.id,'people.edit')", vec![actor.workspace_id.into(), (*id).into(), actor.id.into()])).await?.ok_or_else(ApiError::missing)?;
                 rows.push(row.try_get_by_index::<Value>(0)?);
             }
             (json!({"op":"selected","ids":ids}), rows)
-        },
+        }
         _ => return Err(ApiError::bad("Choose a list or 1 to 250 people")),
     };
     if rows.len() > 250 {
@@ -215,12 +244,20 @@ pub async fn preview(
     let field = body.operation["field"].as_str().unwrap_or("");
     let mut snapshots = Vec::new();
     for row in &rows {
-        let person = Uuid::parse_str(row["id"].as_str().unwrap_or("")).map_err(|_| ApiError::bad("Invalid person"))?;
+        let person = Uuid::parse_str(row["id"].as_str().unwrap_or(""))
+            .map_err(|_| ApiError::bad("Invalid person"))?;
         let before = if let Some(definition) = &definition {
-            if definition["visibility"] == "sensitive" || definition["visibility"] == "self" { actor.person(&state, person, "people.read_sensitive").await?; }
-            let field_id = Uuid::parse_str(definition["id"].as_str().unwrap_or("")).map_err(|_| ApiError::bad("Invalid field"))?;
+            if definition["visibility"] == "sensitive" || definition["visibility"] == "self" {
+                actor
+                    .person(&state, person, "people.read_sensitive")
+                    .await?;
+            }
+            let field_id = Uuid::parse_str(definition["id"].as_str().unwrap_or(""))
+                .map_err(|_| ApiError::bad("Invalid field"))?;
             match state.db.query_one(sql("SELECT value_json FROM profile_field_values WHERE definition_id=$1 AND user_id=$2", vec![field_id.into(), person.into()])).await? { Some(value) => value.try_get_by_index::<Value>(0)?, None => Value::Null }
-        } else { row[field].clone() };
+        } else {
+            row[field].clone()
+        };
         snapshots.push(json!({"id":row["id"],"updated_at":row["identity_updated_at"],"membership_snapshot":row["membership_snapshot"],"before":before,"display_name":row["display_name"]}));
     }
     let row=state.db.query_one(sql("INSERT INTO bulk_change_jobs(workspace_id,creator_user_id,requested_filter_snapshot_json,target_user_ids_json,operation_json,preview_count) VALUES($1,$2,$3,$4,$5,$6) RETURNING id",vec![actor.workspace_id.into(),actor.id.into(),filter.into(),json!(snapshots).into(),body.operation.clone().into(),(rows.len() as i32).into()])).await?.ok_or_else(ApiError::missing)?;
@@ -253,9 +290,14 @@ pub async fn execute(
     }
     let operation: Value = job.try_get("", "operation_json")?;
     let definition = validate_operation(&tx, actor.workspace_id, &operation).await?;
+    if operation["field"] == "primary_department_id" || operation["field"] == "personnel_level_id" {
+        actor.require(&state, "people.edit", None).await?;
+    }
     let filter: Value = job.try_get("", "requested_filter_snapshot_json")?;
     let selected = filter["op"] == "selected";
-    if !selected { lists::validate_filter(&filter, 0)?; }
+    if !selected {
+        lists::validate_filter(&filter, 0)?;
+    }
     let snapshots: Value = job.try_get("", "target_user_ids_json")?;
     let mut results = Vec::new();
     for snapshot in snapshots
@@ -290,12 +332,45 @@ pub async fn execute(
         }
         if let Some(definition) = &definition {
             if definition["visibility"] == "sensitive" || definition["visibility"] == "self" {
-                let permitted: bool = tx.query_one(sql("SELECT visible_workspace_person($1,$2,$3,'people.read_sensitive')", vec![actor.id.into(),actor.workspace_id.into(),person.into()])).await?.ok_or_else(ApiError::forbidden)?.try_get_by_index(0)?;
-                if !permitted { results.push(json!({"id":person,"status":"conflict"})); continue; }
+                let permitted: bool = tx
+                    .query_one(sql(
+                        "SELECT visible_workspace_person($1,$2,$3,'people.read_sensitive')",
+                        vec![actor.id.into(), actor.workspace_id.into(), person.into()],
+                    ))
+                    .await?
+                    .ok_or_else(ApiError::forbidden)?
+                    .try_get_by_index(0)?;
+                if !permitted {
+                    results.push(json!({"id":person,"status":"conflict"}));
+                    continue;
+                }
             }
-            let field_id = Uuid::parse_str(definition["id"].as_str().unwrap_or("")).map_err(|_| ApiError::bad("Invalid field"))?;
-            crate::repositories::configuration::update_profile_insert_profile_field_values(&tx, person, field_id, operation["value"].clone(), actor.id).await?;
+            let field_id = Uuid::parse_str(definition["id"].as_str().unwrap_or(""))
+                .map_err(|_| ApiError::bad("Invalid field"))?;
+            crate::repositories::configuration::update_profile_insert_profile_field_values(
+                &tx,
+                person,
+                field_id,
+                operation["value"].clone(),
+                actor.id,
+            )
+            .await?;
             crate::repositories::configuration::update_profile_update_users(&tx, person).await?;
+        } else if operation["field"] == "primary_department_id" {
+            let department = Uuid::parse_str(operation["value"].as_str().unwrap_or(""))
+                .map_err(|_| ApiError::bad("Invalid department"))?;
+            let can_add: bool = tx.query_one(sql("SELECT EXISTS(SELECT 1 FROM user_departments WHERE workspace_id=$1 AND user_id=$2 AND department_id=$3 AND ended_at IS NULL) OR (SELECT count(*) FROM user_departments WHERE workspace_id=$1 AND user_id=$2 AND ended_at IS NULL)<20",vec![actor.workspace_id.into(),person.into(),department.into()])).await?.ok_or_else(ApiError::missing)?.try_get_by_index(0)?;
+            if !can_add {
+                results.push(json!({"id":person,"status":"conflict"}));
+                continue;
+            }
+            tx.execute(sql("UPDATE user_departments SET is_primary=false WHERE workspace_id=$1 AND user_id=$2 AND ended_at IS NULL AND is_primary",vec![actor.workspace_id.into(),person.into()])).await?;
+            tx.execute(sql("INSERT INTO user_departments(workspace_id,user_id,department_id,is_primary) VALUES($1,$2,$3,true) ON CONFLICT(user_id,department_id) WHERE ended_at IS NULL DO UPDATE SET is_primary=true",vec![actor.workspace_id.into(),person.into(),department.into()])).await?;
+            tx.execute(sql("UPDATE workspace_memberships SET primary_department_id=$3 WHERE workspace_id=$1 AND user_id=$2",vec![actor.workspace_id.into(),person.into(),department.into()])).await?;
+        } else if operation["field"] == "personnel_level_id" {
+            let level = Uuid::parse_str(operation["value"].as_str().unwrap_or(""))
+                .map_err(|_| ApiError::bad("Invalid personnel level"))?;
+            tx.execute(sql("UPDATE workspace_memberships SET personnel_level_id=$3,volunteer_eligible=false WHERE workspace_id=$1 AND user_id=$2",vec![actor.workspace_id.into(),person.into(),level.into()])).await?;
         } else if operation["field"] == "status" {
             tx.execute(sql(
                 "UPDATE workspace_memberships SET status=$3 WHERE workspace_id=$1 AND user_id=$2",
@@ -308,6 +383,11 @@ pub async fn execute(
             .await?;
         } else {
             tx.execute(sql("UPDATE workspace_memberships SET volunteer_eligible=$3 WHERE workspace_id=$1 AND user_id=$2",vec![actor.workspace_id.into(),person.into(),operation["value"].as_bool().unwrap_or(false).into()])).await?;
+        }
+        if actor.workspace_id == Uuid::from_u128(0x00000000_0000_4000_8000_000000000001)
+            && definition.is_none()
+        {
+            tx.execute(sql("UPDATE users u SET personnel_level_id=m.personnel_level_id,primary_department_id=m.primary_department_id,volunteer_eligible=m.volunteer_eligible,updated_at=now() FROM workspace_memberships m WHERE m.workspace_id=$1 AND m.user_id=$2 AND u.id=m.user_id",vec![actor.workspace_id.into(),person.into()])).await?;
         }
         super::audit_workspace(&tx,&actor,"people.bulk_updated","user",person,json!({"field":operation["field"],"before":snapshot["before"],"value":operation["value"]})).await?;
         results.push(json!({"id":person,"status":"updated"}));

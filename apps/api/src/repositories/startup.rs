@@ -34,6 +34,7 @@ pub async fn seed_workspace_memberships<C: ConnectionTrait>(db: &C) -> Result<Ex
                    CASE WHEN u.email = 'dev.hr@purrsonnel.local'
                         THEN 'hr' ELSE 'member' END
             FROM users u WHERE u.dev_identity
+              AND NOT EXISTS (SELECT 1 FROM workspace_memberships existing WHERE existing.user_id = u.id)
             ON CONFLICT DO NOTHING RETURNING user_id
         )
         INSERT INTO system_administrators (user_id)

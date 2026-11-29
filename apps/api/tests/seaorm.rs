@@ -71,6 +71,12 @@ async fn development_seed_assigns_shared_people_to_the_initial_workspace(db:PgPo
  assert_eq!(hr_role, "hr");
  let sys_count: i64 = sqlx::query_scalar("SELECT count(*) FROM system_administrators s JOIN users u ON u.id=s.user_id WHERE u.email='dev.sys@purrsonnel.local'").fetch_one(&db).await.unwrap();
  assert_eq!(sys_count, 1);
+ let other:Uuid=sqlx::query_scalar("INSERT INTO workspaces(name) VALUES('Other') RETURNING id").fetch_one(&db).await.unwrap();
+ let exclusive:Uuid=sqlx::query_scalar("INSERT INTO users(display_name,email,status,dev_identity) VALUES('Other only','other-only@example.invalid','active',true) RETURNING id").fetch_one(&db).await.unwrap();
+ sqlx::query("INSERT INTO workspace_memberships(workspace_id,user_id) VALUES($1,$2)").bind(other).bind(exclusive).execute(&db).await.unwrap();
+ purrsonnel_api::repositories::startup::seed_workspace_memberships(&orm).await.unwrap();
+ let membership_count:i64=sqlx::query_scalar("SELECT count(*) FROM workspace_memberships WHERE user_id=$1").bind(exclusive).fetch_one(&db).await.unwrap();
+ assert_eq!(membership_count,1,"restart must not add an exclusive person to FWA");
 }
 #[sqlx::test(migrations=false)]
 async fn workspace_relationships_reject_cross_workspace_department_and_event_links(db:PgPool){

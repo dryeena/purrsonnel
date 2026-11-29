@@ -231,6 +231,10 @@ async fn selected_bulk_profile_updates_are_scoped_and_validated(db: PgPool) {
  let(status,_,_)=h.request("POST","/bulk-changes/preview",Some(&hr),json!({"user_ids":[person],"operation":{"field":"profile_field","field_id":field["id"],"value":"invalid"}})).await; assert_eq!(status,StatusCode::BAD_REQUEST);
  let(status,_,_)=h.request("POST","/bulk-changes/preview",Some(&hr),json!({"user_ids":[person,person],"operation":operation})).await; assert_eq!(status,StatusCode::BAD_REQUEST);
  let(status,_,_)=h.request("POST","/bulk-changes/preview",Some(&hr),json!({"user_ids":[Uuid::new_v4()],"operation":operation})).await; assert_eq!(status,StatusCode::NOT_FOUND);
+ let department=h.dept("Registration").await;
+ let(status,preview,_)=h.request("POST","/bulk-changes/preview",Some(&hr),json!({"user_ids":[person],"operation":{"field":"primary_department_id","value":department}})).await; assert_eq!(status,StatusCode::OK,"{preview}");
+ let(status,result,_)=h.request("POST","/bulk-changes/execute",Some(&hr),json!({"preview_id":preview["id"],"confirmed":true})).await; assert_eq!(status,StatusCode::OK,"{result}"); assert_eq!(result["results"][0]["status"],"updated");
+ let actual:Uuid=sqlx::query_scalar("SELECT primary_department_id FROM workspace_memberships WHERE workspace_id='00000000-0000-4000-8000-000000000001' AND user_id=$1").bind(person).fetch_one(&h.db).await.unwrap(); assert_eq!(actual,department);
 }
 
 #[sqlx::test(migrations="./migrations")]

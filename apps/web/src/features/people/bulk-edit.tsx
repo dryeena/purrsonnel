@@ -9,16 +9,32 @@ import type { Row } from '../../types/api';
 /** Review a snapshot before applying one field to selected workspace members. */
 export function BulkEdit({ ids, onClose }: { ids: string[]; onClose: (applied: boolean) => void }) {
   const { data: fields } = useData<Row[]>('/profile-fields');
+  const { data: organization } = useData<Row>('/organization/tree');
   const [field, setField] = useState('status');
   const [preview, setPreview] = useState<Row | null>(null);
   const [outcome, setOutcome] = useState<Row | null>(null);
   const definition = fields?.find((item) => item.id === field);
+  const organizationField = field === 'primary_department_id' || field === 'personnel_level_id';
   const options =
     field === 'status'
       ? ['active', 'inactive', 'former']
       : definition?.type === 'boolean'
         ? ['Yes', 'No']
-        : definition?.choices_json || [];
+        : organizationField
+          ? (field === 'primary_department_id'
+              ? organization?.departments
+              : organization?.levels
+            )?.map((item: Row) => ({ value: item.id, label: item.name || item.label })) || []
+          : definition?.choices_json || [];
+  const displayValue = (value: unknown) => {
+    if (organizationField) {
+      return (
+        options.find((option: { value: string }) => option.value === value)?.label ||
+        String(value ?? '—')
+      );
+    }
+    return String(value ?? '—');
+  };
   return (
     <Modal
       title={
@@ -51,8 +67,8 @@ export function BulkEdit({ ids, onClose }: { ids: string[]; onClose: (applied: b
                 {preview.targets.map((person: Row) => (
                   <tr key={person.id}>
                     <td>{person.display_name}</td>
-                    <td>{String(person.before ?? '—')}</td>
-                    <td>{String(preview.operation.value ?? '—')}</td>
+                    <td>{displayValue(person.before)}</td>
+                    <td>{displayValue(preview.operation.value)}</td>
                   </tr>
                 ))}
               </tbody>
@@ -88,6 +104,8 @@ export function BulkEdit({ ids, onClose }: { ids: string[]; onClose: (applied: b
             <span>Field</span>
             <select value={field} onChange={(event) => setField(event.currentTarget.value)}>
               <option value="status">Status</option>
+              <option value="primary_department_id">Primary department</option>
+              <option value="personnel_level_id">Personnel level</option>
               {fields
                 ?.filter((item) => item.active && item.type !== 'multi_select')
                 .map((item) => (
@@ -106,6 +124,7 @@ export function BulkEdit({ ids, onClose }: { ids: string[]; onClose: (applied: b
                 required: true,
                 type:
                   field === 'status' ||
+                  organizationField ||
                   definition?.type === 'boolean' ||
                   definition?.type === 'single_select'
                     ? 'select'
@@ -116,7 +135,9 @@ export function BulkEdit({ ids, onClose }: { ids: string[]; onClose: (applied: b
                         : definition?.type === 'url'
                           ? 'url'
                           : 'text',
-                options: options.map((value: string) => ({ value, label: value })),
+                options: options.map((value: string | { value: string; label: string }) =>
+                  typeof value === 'string' ? { value, label: value } : value,
+                ),
               },
             ]}
             submit="Preview changes"
@@ -130,7 +151,7 @@ export function BulkEdit({ ids, onClose }: { ids: string[]; onClose: (applied: b
                     : body.value;
               const operation = definition
                 ? { field: 'profile_field', field_id: definition.id, value }
-                : { field: 'status', value };
+                : { field, value };
               setPreview(await api('/bulk-changes/preview', 'POST', { user_ids: ids, operation }));
             }}
           />
