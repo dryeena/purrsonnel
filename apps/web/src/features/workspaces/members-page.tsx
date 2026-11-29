@@ -69,13 +69,14 @@ function MemberEditor({
       {error && <ErrorBox message={error} />}
       {message && <p role="status">{message}</p>}
       <section>
-        <h3>Workspace role</h3>
-        <label class="field">
-          Role
-          <select value={role} onChange={(e) => setRole(e.currentTarget.value as Member['role'])}>
-            <option value="member">Member</option>
-            <option value="hr">HR</option>
-          </select>
+        <h3>Workspace HR access</h3>
+        <label class="check-field">
+          <input
+            type="checkbox"
+            checked={role === 'hr'}
+            onChange={(event) => setRole(event.currentTarget.checked ? 'hr' : 'member')}
+          />
+          Allow HR administration in this workspace
         </label>
         <button
           type="button"
@@ -83,7 +84,7 @@ function MemberEditor({
           disabled={busy}
           onClick={() => void save(`${base}/role`, { role })}
         >
-          Save role
+          Save HR access
         </button>
       </section>
       <section>
@@ -252,7 +253,7 @@ export function WorkspaceMembers(_: { path?: string }) {
           <thead>
             <tr>
               <th>{header('display_name', 'Person')}</th>
-              <th>{header('role', 'Role')}</th>
+              <th>{header('role', 'HR access')}</th>
               <th>{header('status', 'Status')}</th>
               <th>Actions</th>
             </tr>
@@ -261,7 +262,7 @@ export function WorkspaceMembers(_: { path?: string }) {
             {shown.map((member) => (
               <tr key={member.user_id}>
                 <td>{member.display_name}</td>
-                <td>{member.role === 'hr' ? 'HR' : 'Member'}</td>
+                <td>{member.role === 'hr' ? 'Yes' : 'No'}</td>
                 <td>{member.status.replaceAll('_', ' ')}</td>
                 <td>
                   <button type="button" class="text-link" onClick={() => setSelected(member)}>

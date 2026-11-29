@@ -13,6 +13,7 @@ export function Finalize({ application, onClose }: { application: Row; onClose: 
   const { data, error, loading } = useData<Row[]>(
     `/interviews?page_size=100&application_id=${encodeURIComponent(application.id)}`,
   );
+  const { data: organization } = useData<Row>('/organization/tree');
   const [saved, setSaved] = useState<Row | null>(null);
   const interviews = data?.filter((interview) => interview.application_id === application.id);
 
@@ -62,6 +63,16 @@ export function Finalize({ application, onClose }: { application: Row; onClose: 
                 ],
               },
               {
+                name: 'personnel_level_id',
+                label: 'Personnel level (optional override)',
+                type: 'select',
+                help: 'Choose a level if this older position has none, or to override its level.',
+                options: organization?.levels?.map((level: Row) => ({
+                  value: level.id,
+                  label: `${level.label} · rank ${level.rank}`,
+                })),
+              },
+              {
                 name: 'reason',
                 label: 'Decision reason / HR override reason',
                 type: 'textarea',
@@ -83,6 +94,7 @@ export function Finalize({ application, onClose }: { application: Row; onClose: 
                   decision: values.decision,
                   reason: values.reason,
                   idempotency_key: idempotencyKey,
+                  personnel_level_id: values.personnel_level_id || null,
                 }),
               );
               refresh();

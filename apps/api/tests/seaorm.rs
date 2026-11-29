@@ -27,7 +27,7 @@ fn seaorm_errors_do_not_expose_query_values_to_api_clients(){
 async fn seaorm_migrations_bootstrap_once_and_register_all_versions(db:PgPool){
  let orm=sea_orm::SqlxPostgresConnector::from_sqlx_postgres_pool(db);
  migrations::up(&orm).await.unwrap();migrations::up(&orm).await.unwrap();
- assert_eq!(migrations::Migrator::get_applied_migrations(&orm).await.unwrap().len(),10);
+ assert_eq!(migrations::Migrator::get_applied_migrations(&orm).await.unwrap().len(),11);
  let columns=orm.query_all(sea_orm::Statement::from_string(DbBackend::Postgres,"SELECT column_name FROM information_schema.columns WHERE table_name='term_versions'")).await.unwrap();
  assert!(columns.iter().any(|row|row.try_get::<String>("","column_name").unwrap()=="form_schema_json"));
  let profile_columns=orm.query_all(sea_orm::Statement::from_string(DbBackend::Postgres,"SELECT column_name FROM information_schema.columns WHERE table_name='profile_field_definitions'")).await.unwrap();
@@ -226,6 +226,7 @@ async fn legacy_demo_load_is_repeatable_and_preserved_by_workspace_migration(db:
  let staffed:i64=sqlx::query_scalar("SELECT count(*) FROM user_departments d JOIN users u ON u.id=d.user_id WHERE u.email LIKE 'load.fwa.%@example.invalid' AND d.ended_at IS NULL").fetch_one(&db).await.unwrap();assert_eq!(staffed,489);
  let areas:i64=sqlx::query_scalar("SELECT count(*) FROM departments WHERE name IN ('Gaming','Panels and Workshops','Vendor Hall')").fetch_one(&db).await.unwrap();assert_eq!(areas,3);
  migrations::up(&orm).await.unwrap();
+ let mismatched:i64=sqlx::query_scalar("SELECT count(*) FROM position_postings p JOIN position_levels l ON l.id=p.position_level_id WHERE l.personnel_level_id IS NOT NULL AND p.personnel_level_id IS DISTINCT FROM l.personnel_level_id").fetch_one(&db).await.unwrap();assert_eq!(mismatched,0);
  sqlx::raw_sql(include_str!("../fixtures/fwa_nyff_load.sql")).execute(&db).await.unwrap();
  let fwa=Uuid::parse_str("00000000-0000-4000-8000-000000000001").unwrap();
  let nyff:Uuid=sqlx::query_scalar("SELECT id FROM workspaces WHERE name='NYFF'").fetch_one(&db).await.unwrap();

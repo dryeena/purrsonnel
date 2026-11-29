@@ -1,9 +1,7 @@
 //! Interview review and hiring decisions are scoped to the selected workspace.
 use super::{
     configuration::{Template, TemplateVersion},
-    hiring::{
-        Answers, Apply, Finalize, Note, Position, PositionPatch, Question, Recommendation, Schedule,
-    },
+    hiring::{Answers, Apply, Note, PositionPatch, Question, Recommendation, Schedule},
     lifecycle::{InterviewPatch, Owner, PanelMember},
     Page,
 };
@@ -22,6 +20,30 @@ use serde_json::{json, Value};
 use uuid::Uuid;
 
 const ORIGINAL: Uuid = Uuid::from_u128(0x00000000_0000_4000_8000_000000000001);
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct WorkspacePosition {
+    title: String,
+    department_id: Uuid,
+    personnel_level_id: Option<Uuid>,
+    position_level_id: Option<Uuid>,
+    is_leadership: bool,
+    description_markdown: String,
+    hiring_owner_user_id: Uuid,
+    status: String,
+    questions: Option<Value>,
+    form_template_version_id: Option<Uuid>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct WorkspaceDecision {
+    decision: String,
+    reason: String,
+    idempotency_key: Uuid,
+    personnel_level_id: Option<Uuid>,
+}
 fn sql(query: &str, values: Vec<sea_orm::Value>) -> Statement {
     Statement::from_sql_and_values(DbBackend::Postgres, query, values)
 }
@@ -111,7 +133,7 @@ pub async fn positions(
     actor: WorkspacePrincipal,
     Query(page): Query<Page>,
 ) -> Result<Json<Value>> {
-    let rows=state.db.query_all(sql("SELECT to_jsonb(pos)||jsonb_build_object('department',d.name,'level',l.label,'questions',f.schema_json,'owner_name',u.display_name,'application_count',CASE WHEN has_workspace_permission($1,$2,'applications.review',pos.department_id) THEN (SELECT count(*) FROM applications a WHERE a.position_posting_id=pos.id) ELSE NULL END) FROM position_postings pos JOIN departments d ON d.id=pos.department_id JOIN position_levels l ON l.id=pos.position_level_id JOIN form_template_versions f ON f.id=pos.form_template_version_id JOIN users u ON u.id=pos.hiring_owner_user_id WHERE pos.workspace_id=$2 AND (pos.status='open' OR has_workspace_permission($1,$2,'positions.manage',pos.department_id)) ORDER BY pos.created_at DESC LIMIT $3 OFFSET $4",vec![actor.id.into(),actor.workspace_id.into(),page.limit().into(),page.offset().into()])).await?;
+    let rows=state.db.query_all(sql("SELECT to_jsonb(pos)||jsonb_build_object('department',d.name,'level',COALESCE(pl.label,l.label),'questions',f.schema_json,'owner_name',u.display_name,'application_count',CASE WHEN has_workspace_permission($1,$2,'applications.review',pos.department_id) THEN (SELECT count(*) FROM applications a WHERE a.position_posting_id=pos.id) ELSE NULL END) FROM position_postings pos JOIN departments d ON d.id=pos.department_id LEFT JOIN position_levels l ON l.id=pos.position_level_id LEFT JOIN personnel_levels pl ON pl.id=pos.personnel_level_id JOIN form_template_versions f ON f.id=pos.form_template_version_id JOIN users u ON u.id=pos.hiring_owner_user_id WHERE pos.workspace_id=$2 AND (pos.status='open' OR has_workspace_permission($1,$2,'positions.manage',pos.department_id)) ORDER BY pos.created_at DESC LIMIT $3 OFFSET $4",vec![actor.id.into(),actor.workspace_id.into(),page.limit().into(),page.offset().into()])).await?;
     let values: Vec<Value> = rows
         .into_iter()
         .map(|row| row.try_get_by_index(0))
@@ -158,7 +180,7 @@ pub async fn create_question(
 pub async fn create_position(
     State(state): State<AppState>,
     actor: WorkspacePrincipal,
-    Json(body): Json<Position>,
+    Json(body): Json<WorkspacePosition>,
 ) -> Result<Json<Value>> {
     actor
         .require(&state, "positions.manage", Some(body.department_id))
@@ -186,10 +208,22 @@ pub async fn create_position(
             "Hiring owner needs finalization permission in this department",
         ));
     }
-    let valid_level:bool=tx.query_one(sql("SELECT EXISTS(SELECT 1 FROM position_levels WHERE id=$1 AND workspace_id=$2 AND active)",vec![body.position_level_id.into(),actor.workspace_id.into()])).await?.ok_or_else(ApiError::missing)?.try_get_by_index(0)?;
-    if !valid_level {
-        return Err(ApiError::bad("Choose a position level in this workspace"));
+    if body.position_level_id.is_some() == body.personnel_level_id.is_some() {
+        return Err(ApiError::bad("Choose a personnel level"));
     }
+    let level: Option<Uuid> = if let Some(id) = body.personnel_level_id {
+        let row = tx
+            .query_one(sql(
+                "SELECT id FROM personnel_levels WHERE id=$1 AND workspace_id=$2 AND active",
+                vec![id.into(), actor.workspace_id.into()],
+            ))
+            .await?
+            .ok_or_else(|| ApiError::bad("Choose an active personnel level in this workspace"))?;
+        Some(row.try_get_by_index(0)?)
+    } else {
+        let row=tx.query_one(sql("SELECT personnel_level_id FROM position_levels WHERE id=$1 AND workspace_id=$2 AND active",vec![body.position_level_id.into(),actor.workspace_id.into()])).await?.ok_or_else(||ApiError::bad("Choose a personnel level in this workspace"))?;
+        row.try_get_by_index(0)?
+    };
     let mut questions: Vec<Value> = if let Some(version) = body.form_template_version_id {
         let row=tx.query_one(sql("SELECT v.schema_json FROM form_template_versions v JOIN form_templates t ON t.id=v.template_id WHERE v.id=$1 AND t.workspace_id=$2 AND t.active AND (t.department_id IS NULL OR t.department_id=$3)",vec![version.into(),actor.workspace_id.into(),body.department_id.into()])).await?.ok_or_else(||ApiError::bad("Choose an available form template in this workspace"))?;
         let schema: Value = row.try_get_by_index(0)?;
@@ -214,7 +248,7 @@ pub async fn create_position(
     let template: Uuid = row.try_get_by_index(0)?;
     let row=tx.query_one(sql("INSERT INTO form_template_versions(template_id,version_number,schema_json) VALUES($1,1,$2) RETURNING id",vec![template.into(),schema.into()])).await?.ok_or_else(ApiError::missing)?;
     let version: Uuid = row.try_get_by_index(0)?;
-    let row=tx.query_one(sql("INSERT INTO position_postings(workspace_id,title,department_id,position_level_id,is_leadership,description_markdown,hiring_owner_user_id,status,created_by_user_id,form_template_version_id,opened_at) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,CASE WHEN $8='open' THEN now() ELSE NULL END) RETURNING id",vec![actor.workspace_id.into(),body.title.clone().into(),body.department_id.into(),body.position_level_id.into(),body.is_leadership.into(),body.description_markdown.into(),body.hiring_owner_user_id.into(),body.status.into(),actor.id.into(),version.into()])).await?.ok_or_else(ApiError::missing)?;
+    let row=tx.query_one(sql("INSERT INTO position_postings(workspace_id,title,department_id,position_level_id,is_leadership,description_markdown,hiring_owner_user_id,status,created_by_user_id,form_template_version_id,opened_at,personnel_level_id) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,CASE WHEN $8='open' THEN now() ELSE NULL END,$11) RETURNING id",vec![actor.workspace_id.into(),body.title.clone().into(),body.department_id.into(),body.position_level_id.into(),body.is_leadership.into(),body.description_markdown.into(),body.hiring_owner_user_id.into(),body.status.into(),actor.id.into(),version.into(),level.into()])).await?.ok_or_else(ApiError::missing)?;
     let id: Uuid = row.try_get_by_index(0)?;
     super::audit_workspace(
         &tx,
@@ -402,7 +436,7 @@ pub async fn position(
     actor: WorkspacePrincipal,
     Path(id): Path<Uuid>,
 ) -> Result<Json<Value>> {
-    let row=state.db.query_one(sql("SELECT p.department_id,p.status,to_jsonb(p)||jsonb_build_object('department',d.name,'level',l.label,'questions',f.schema_json) AS data FROM position_postings p JOIN departments d ON d.id=p.department_id JOIN position_levels l ON l.id=p.position_level_id JOIN form_template_versions f ON f.id=p.form_template_version_id WHERE p.id=$1 AND p.workspace_id=$2",vec![id.into(),actor.workspace_id.into()])).await?.ok_or_else(ApiError::missing)?;
+    let row=state.db.query_one(sql("SELECT p.department_id,p.status,to_jsonb(p)||jsonb_build_object('department',d.name,'level',COALESCE(pl.label,l.label),'questions',f.schema_json) AS data FROM position_postings p JOIN departments d ON d.id=p.department_id LEFT JOIN position_levels l ON l.id=p.position_level_id LEFT JOIN personnel_levels pl ON pl.id=p.personnel_level_id JOIN form_template_versions f ON f.id=p.form_template_version_id WHERE p.id=$1 AND p.workspace_id=$2",vec![id.into(),actor.workspace_id.into()])).await?.ok_or_else(ApiError::missing)?;
     if row.try_get::<String>("", "status")? != "open" {
         actor
             .require(
@@ -774,12 +808,12 @@ pub async fn finalize(
     State(state): State<AppState>,
     actor: WorkspacePrincipal,
     Path(id): Path<Uuid>,
-    Json(body): Json<Finalize>,
+    Json(body): Json<WorkspaceDecision>,
 ) -> Result<Json<Value>> {
     validation::decision(&body.decision, &body.reason)?;
     validation::text(&body.reason, 2000)?;
     let tx = state.db.begin().await?;
-    let row=tx.query_one(sql("SELECT a.status,a.applicant_user_id,p.department_id,p.hiring_owner_user_id,l.personnel_level_id FROM applications a JOIN position_postings p ON p.id=a.position_posting_id JOIN position_levels l ON l.id=p.position_level_id WHERE a.id=$1 AND p.workspace_id=$2 FOR UPDATE OF a FOR SHARE OF p,l",vec![id.into(),actor.workspace_id.into()])).await?.ok_or_else(ApiError::missing)?;
+    let row=tx.query_one(sql("SELECT a.status,a.applicant_user_id,p.department_id,p.hiring_owner_user_id,COALESCE(p.personnel_level_id,l.personnel_level_id) AS personnel_level_id FROM applications a JOIN position_postings p ON p.id=a.position_posting_id LEFT JOIN position_levels l ON l.id=p.position_level_id WHERE a.id=$1 AND p.workspace_id=$2 FOR UPDATE OF a FOR SHARE OF p",vec![id.into(),actor.workspace_id.into()])).await?.ok_or_else(ApiError::missing)?;
     let department: Uuid = row.try_get("", "department_id")?;
     actor
         .require(&state, "interviews.finalize", Some(department))
@@ -804,11 +838,18 @@ pub async fn finalize(
         return Err(ApiError::bad("The applicant must belong to this workspace"));
     }
     if body.decision == "approve" {
-        let level: Uuid = row
-            .try_get::<Option<Uuid>>("", "personnel_level_id")?
+        let level: Uuid = body
+            .personnel_level_id
+            .or(row.try_get::<Option<Uuid>>("", "personnel_level_id")?)
             .ok_or_else(|| {
-                ApiError::bad("Other requires an explicit personnel level mapping before hiring")
+                ApiError::bad("Choose a personnel level before approving this application")
             })?;
+        let valid: bool = tx.query_one(sql("SELECT EXISTS(SELECT 1 FROM personnel_levels WHERE id=$1 AND workspace_id=$2 AND active)",vec![level.into(),actor.workspace_id.into()])).await?.ok_or_else(ApiError::missing)?.try_get_by_index(0)?;
+        if !valid {
+            return Err(ApiError::bad(
+                "Choose an active personnel level in this workspace",
+            ));
+        }
         tx.execute(sql("UPDATE workspace_memberships m SET personnel_level_id=CASE WHEN COALESCE((SELECT rank FROM personnel_levels WHERE id=m.personnel_level_id),0)>(SELECT rank FROM personnel_levels WHERE id=$3 AND workspace_id=$1) THEN m.personnel_level_id ELSE $3 END,volunteer_eligible=false WHERE m.workspace_id=$1 AND m.user_id=$2",vec![actor.workspace_id.into(),person.into(),level.into()])).await?;
         if actor.workspace_id == ORIGINAL {
             // Legacy FWA screens still read these employment columns from users.

@@ -27,7 +27,10 @@ export function Settings(_: { path?: string }) {
         description="Configure your organization without changing its code."
       />
       <div class="settings-grid">
-        <Panel title="Personnel levels" description="Hierarchy and permissions are independent.">
+        <Panel
+          title="Personnel levels"
+          description="A person's level determines their rank and rank-based permissions."
+        >
           <div class="setting-list">
             {org?.levels.map((l: Row) => (
               <div key={l.id}>

@@ -133,11 +133,14 @@ export function Positions(_: { path?: string }) {
                 options: org?.departments.map((d: Row) => ({ value: d.id, label: d.name })),
               },
               {
-                name: 'position_level_id',
-                label: 'Position level',
+                name: 'personnel_level_id',
+                label: 'Personnel level',
                 type: 'select',
                 required: true,
-                options: org?.position_levels.map((d: Row) => ({ value: d.id, label: d.label })),
+                options: org?.levels.map((d: Row) => ({
+                  value: d.id,
+                  label: `${d.label} · rank ${d.rank}`,
+                })),
               },
               { name: 'is_leadership', label: 'This is a leadership position', type: 'checkbox' },
               {

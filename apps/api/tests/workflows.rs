@@ -791,9 +791,11 @@ async fn system_administrator_grants_and_revocations_update_global_authority(db:
  let h=Harness::new(db).await;let hr=h.login().await;let staff=h.switch(&hr,"staff").await;let post:Uuid=sqlx::query_scalar("SELECT id FROM position_postings WHERE title='Registration team member'").fetch_one(&h.db).await.unwrap();let body=json!({"position_posting_id":post,"answers_json":{"motivation":"Help people","experience":"Team support","availability":"All weekend"}});
  let(status,a,_)=h.request("POST","/applications",Some(&staff),body.clone()).await;assert_eq!(status,StatusCode::OK,"{a}");assert_eq!(h.request("POST","/applications",Some(&staff),body).await.0,StatusCode::CONFLICT);assert_eq!(h.request("POST",&format!("/applications/{}/submit",a["id"].as_str().unwrap()),Some(&staff),json!({})).await.0,StatusCode::OK);
 }
-#[sqlx::test(migrations="./migrations")]async fn other_level_requires_mapping_before_atomic_hire(db:PgPool){
+#[sqlx::test(migrations="./migrations")]async fn older_postings_can_be_approved_with_a_direct_personnel_level(db:PgPool){
  let h=Harness::new(db).await;let hr=h.login().await;sqlx::query("UPDATE position_postings SET position_level_id=(SELECT id FROM position_levels WHERE label='Other') WHERE title='Registration team member'").execute(&h.db).await.unwrap();let app:Uuid=sqlx::query_scalar("SELECT id FROM applications LIMIT 1").fetch_one(&h.db).await.unwrap();
  assert_eq!(h.request("POST",&format!("/applications/{app}/finalize"),Some(&hr),json!({"decision":"approve","reason":"Try unmapped Other","idempotency_key":Uuid::new_v4()})).await.0,StatusCode::BAD_REQUEST);let count:i64=sqlx::query_scalar("SELECT count(*) FROM application_final_decisions").fetch_one(&h.db).await.unwrap();assert_eq!(count,0);let state:String=sqlx::query_scalar("SELECT status FROM applications WHERE id=$1").bind(app).fetch_one(&h.db).await.unwrap();assert_eq!(state,"interviewing");
+ let level:Uuid=sqlx::query_scalar("SELECT id FROM personnel_levels WHERE slug='staff' AND workspace_id='00000000-0000-4000-8000-000000000001'").fetch_one(&h.db).await.unwrap();
+ let(status,result,_)=h.request("POST",&format!("/applications/{app}/finalize"),Some(&hr),json!({"decision":"approve","reason":"Select personnel level directly","personnel_level_id":level,"idempotency_key":Uuid::new_v4()})).await;assert_eq!(status,StatusCode::OK,"{result}");
 }
 
 #[sqlx::test(migrations="./migrations")]async fn concurrent_qr_decisions_commit_exactly_one_event(db:PgPool){
@@ -833,13 +835,13 @@ async fn interview_finalization_updates_only_the_selected_workspace(db:PgPool){
  let ws:Uuid=sqlx::query_scalar("INSERT INTO workspaces(name) VALUES('NYFF') RETURNING id").fetch_one(&h.db).await.unwrap();
  sqlx::query("INSERT INTO workspace_memberships(workspace_id,user_id,role,volunteer_eligible) VALUES($1,$2,'hr',false),($1,$3,'member',true)").bind(ws).bind(actor).bind(person).execute(&h.db).await.unwrap();
  let level:Uuid=sqlx::query_scalar("INSERT INTO personnel_levels(workspace_id,slug,label,rank) VALUES($1,'staff','Staff',10) RETURNING id").bind(ws).fetch_one(&h.db).await.unwrap();
- let poslevel:Uuid=sqlx::query_scalar("INSERT INTO position_levels(workspace_id,label,personnel_level_id) VALUES($1,'Staff',$2) RETURNING id").bind(ws).bind(level).fetch_one(&h.db).await.unwrap();
  let dept:Uuid=sqlx::query_scalar("INSERT INTO departments(workspace_id,name,slug) VALUES($1,'Gaming','gaming') RETURNING id").bind(ws).fetch_one(&h.db).await.unwrap();
  let(status,template)=h.request_in_workspace("POST","/form-templates",&hr,&ws.to_string(),json!({"name":"NYFF interview","department_id":dept,"schema":[{"key":"motivation","label":"Motivation","type":"text","required":false}]})).await;assert_eq!(status,StatusCode::OK,"{template}");
  let template:Uuid=template["id"].as_str().unwrap().parse().unwrap();
  let version:Uuid=sqlx::query_scalar("SELECT id FROM form_template_versions WHERE template_id=$1 AND version_number=1").bind(template).fetch_one(&h.db).await.unwrap();
  let(_,templates,_)=h.request("GET","/form-templates",Some(&hr),Value::Null).await;assert!(!templates.to_string().contains(&template.to_string()));
- let(status,created)=h.request_in_workspace("POST","/positions",&hr,&ws.to_string(),json!({"title":"NYFF Gaming","department_id":dept,"position_level_id":poslevel,"is_leadership":false,"description_markdown":"Help","hiring_owner_user_id":actor,"status":"open","form_template_version_id":version})).await;assert_eq!(status,StatusCode::OK,"{created}");let posting:Uuid=created["id"].as_str().unwrap().parse().unwrap();
+ let(status,created)=h.request_in_workspace("POST","/positions",&hr,&ws.to_string(),json!({"title":"NYFF Gaming","department_id":dept,"personnel_level_id":level,"is_leadership":false,"description_markdown":"Help","hiring_owner_user_id":actor,"status":"open","form_template_version_id":version})).await;assert_eq!(status,StatusCode::OK,"{created}");let posting:Uuid=created["id"].as_str().unwrap().parse().unwrap();
+ let(status,positions)=h.request_in_workspace("GET","/positions",&hr,&ws.to_string(),Value::Null).await;assert_eq!(status,StatusCode::OK,"{positions}");assert!(positions.as_array().unwrap().iter().any(|p|p["id"]==posting.to_string() && p["level"]=="Staff"));
  let(status,draft)=h.request_in_workspace("POST","/applications",&hr,&ws.to_string(),json!({"position_posting_id":posting,"answers_json":{}})).await;assert_eq!(status,StatusCode::OK,"{draft}");let draft_id=draft["id"].as_str().unwrap();
  assert_eq!(h.request("PATCH",&format!("/applications/{draft_id}"),Some(&hr),json!({"answers_json":{"wrong":"workspace"}})).await.0,StatusCode::CONFLICT);
  assert_eq!(h.request_in_workspace("PATCH",&format!("/applications/{draft_id}"),&hr,&ws.to_string(),json!({"answers_json":{}})).await.0,StatusCode::OK);
