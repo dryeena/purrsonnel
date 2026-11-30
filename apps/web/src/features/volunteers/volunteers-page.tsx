@@ -16,6 +16,7 @@ import { useData } from '../../hooks/use-data';
 import { useAuth } from '../../lib/auth';
 import { date } from '../../lib/date';
 import { refresh } from '../../lib/events';
+import { can } from '../../lib/permissions';
 import { api } from '../../services/api-client';
 import type { Row } from '../../types/api';
 import { VolunteerControls } from '../lifecycle';
@@ -40,7 +41,7 @@ export function Volunteers(_: { path?: string }) {
   } = useData<Row[]>('/volunteer/entries?page_size=100', 15000);
   const { data: org } = useData<Row>('/organization/tree');
   const { data: report } = useData<Row[]>('/volunteer/reports/hours');
-  const approve = !!me.user.personnel_level_id;
+  const approve = !!me.user.personnel_level_id && can(me, 'volunteer.time.approve');
   const rows =
     tab === 'mine' ? entries?.filter((e) => e.volunteer_user_id === me.user.id) : entries;
   const eventRows = rows?.filter((entry) => !eventId || entry.event_edition_id === eventId);

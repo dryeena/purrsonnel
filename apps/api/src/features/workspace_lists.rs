@@ -214,6 +214,12 @@ pub async fn preview(
 ) -> Result<Json<Value>> {
     actor.require(&state, "people.bulk_update", None).await?;
     let definition = validate_operation(&state.db, actor.workspace_id, &body.operation).await?;
+    if body.operation["field"] == "personnel_level_id" {
+        let level = Uuid::parse_str(body.operation["value"].as_str().unwrap_or(""))
+            .map_err(|_| ApiError::bad("Invalid personnel level"))?;
+        crate::auth::require_assignable_level(&state.db, actor.id, actor.workspace_id, level)
+            .await?;
+    }
     if body.operation["field"] == "primary_department_id"
         || body.operation["field"] == "personnel_level_id"
     {
@@ -290,6 +296,11 @@ pub async fn execute(
     }
     let operation: Value = job.try_get("", "operation_json")?;
     let definition = validate_operation(&tx, actor.workspace_id, &operation).await?;
+    if operation["field"] == "personnel_level_id" {
+        let level = Uuid::parse_str(operation["value"].as_str().unwrap_or(""))
+            .map_err(|_| ApiError::bad("Invalid personnel level"))?;
+        crate::auth::require_assignable_level(&tx, actor.id, actor.workspace_id, level).await?;
+    }
     if operation["field"] == "primary_department_id" || operation["field"] == "personnel_level_id" {
         actor.require(&state, "people.edit", None).await?;
     }
@@ -321,6 +332,31 @@ pub async fn execute(
             || (operation["field"] == "volunteer_eligible"
                 && operation["value"] == true
                 && !membership["personnel_level_id"].is_null());
+        if operation["field"] == "status"
+            && operation["value"] == "active"
+            && membership["status"] != "active"
+        {
+            if let Some(level) = membership["personnel_level_id"]
+                .as_str()
+                .and_then(|value| Uuid::parse_str(value).ok())
+            {
+                match crate::auth::require_assignable_level(
+                    &tx,
+                    actor.id,
+                    actor.workspace_id,
+                    level,
+                )
+                .await
+                {
+                    Ok(()) => {}
+                    Err(error) if error.0 == axum::http::StatusCode::FORBIDDEN => {
+                        results.push(json!({"id":person,"status":"conflict"}));
+                        continue;
+                    }
+                    Err(error) => return Err(error),
+                }
+            }
+        }
         if !allowed
             || membership != snapshot["membership_snapshot"]
             || updated != snapshot["updated_at"]

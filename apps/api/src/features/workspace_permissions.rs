@@ -104,13 +104,26 @@ pub async fn set_threshold(
     actor: WorkspacePrincipal,
     Json(body): Json<Threshold>,
 ) -> Result<Json<Value>> {
+    actor.require(&state, "settings.manage", None).await?;
+    if body.permission == "settings.manage" {
+        let admin: bool = state
+            .db
+            .query_one(sql(
+                "SELECT EXISTS(SELECT 1 FROM system_administrators WHERE user_id=$1)",
+                vec![actor.id.into()],
+            ))
+            .await?
+            .ok_or_else(ApiError::forbidden)?
+            .try_get_by_index(0)?;
+        if !admin {
+            return Err(ApiError::forbidden());
+        }
+    }
     if actor.workspace_id == ORIGINAL {
         return configuration::set_threshold(State(state), Principal { id: actor.id }, Json(body))
             .await;
     }
-    actor.require(&state, "settings.manage", None).await?;
     if !PERMISSIONS.contains(&body.permission.as_str())
-        || body.permission == "settings.manage"
         || body
             .minimum_rank
             .is_some_and(|rank| !(1..=1000).contains(&rank))

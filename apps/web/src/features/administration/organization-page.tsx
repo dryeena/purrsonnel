@@ -163,7 +163,7 @@ export function Organization(_: { path?: string }) {
                   </span>
                   <Icon name="chevron" size={16} />
                 </a>
-                {(department.lead_user_id === me.user.id || can(me, 'people.edit')) && (
+                {can(me, 'people.edit') && (
                   <select
                     aria-label={`Team activity for ${u.display_name}`}
                     value={u.membership_status}

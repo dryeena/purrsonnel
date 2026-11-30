@@ -1,5 +1,6 @@
 import { Badge, Form, Panel } from '../../components/ui';
 import { useData } from '../../hooks/use-data';
+import { useAuth } from '../../lib/auth';
 import { refresh } from '../../lib/events';
 import { humanize } from '../../lib/text';
 import { api } from '../../services/api-client';
@@ -7,6 +8,7 @@ import type { Row } from '../../types/api';
 
 /** Permissions use a minimum rank belonging to a workspace personnel level. */
 export function PermissionManager() {
+  const me = useAuth();
   const { data, error } = useData<Row>('/permission-grants');
   const { data: org } = useData<Row>('/organization/tree');
   const { data: thresholds } = useData<Row[]>('/permission-thresholds');
@@ -17,7 +19,8 @@ export function PermissionManager() {
     >
       <p class="small-note">
         Active people at or above the selected rank receive the permission in this workspace. System
-        administrator access is managed separately.
+        administrator access is managed separately. Only a system administrator may set the minimum
+        rank for settings access; it has no rank by default.
       </p>
       <Form
         fields={[
@@ -27,7 +30,9 @@ export function PermissionManager() {
             type: 'select',
             required: true,
             options: data?.permissions
-              .filter((permission: string) => permission !== 'settings.manage')
+              .filter(
+                (permission: string) => permission !== 'settings.manage' || me.user.is_system_admin,
+              )
               .map((permission: string) => ({ value: permission, label: humanize(permission) })),
           },
           {

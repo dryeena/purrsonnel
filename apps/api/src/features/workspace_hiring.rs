@@ -227,6 +227,7 @@ pub async fn create_position(
         return Err(ApiError::bad("Choose a personnel level"));
     }
     let level: Option<Uuid> = if let Some(id) = body.personnel_level_id {
+        crate::auth::require_assignable_level(&tx, actor.id, actor.workspace_id, id).await?;
         let row = tx
             .query_one(sql(
                 "SELECT id FROM personnel_levels WHERE id=$1 AND workspace_id=$2 AND active",
@@ -854,6 +855,7 @@ pub async fn finalize(
                 ApiError::bad("Choose a personnel level before approving this application")
             })?;
         let valid: bool = tx.query_one(sql("SELECT EXISTS(SELECT 1 FROM personnel_levels WHERE id=$1 AND workspace_id=$2 AND active)",vec![level.into(),actor.workspace_id.into()])).await?.ok_or_else(ApiError::missing)?.try_get_by_index(0)?;
+        crate::auth::require_assignable_level(&tx, actor.id, actor.workspace_id, level).await?;
         if !valid {
             return Err(ApiError::bad(
                 "Choose an active personnel level in this workspace",

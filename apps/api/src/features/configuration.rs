@@ -55,7 +55,7 @@ pub async fn set_threshold(
 ) -> Result<Json<Value>> {
     use sea_orm::{ConnectionTrait, DbBackend, Statement};
     p.require(&s, "settings.manage", None).await?;
-    if !PERMISSIONS.contains(&b.permission.as_str()) || b.permission == "settings.manage"
+    if !PERMISSIONS.contains(&b.permission.as_str())
         || b.minimum_rank.is_some_and(|n| !(1..=1000).contains(&n))
     {
         return Err(ApiError::bad("Invalid permission or minimum level"));

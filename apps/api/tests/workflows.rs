@@ -201,12 +201,20 @@ async fn workspace_permission_settings_do_not_cross_boundaries_or_grant_system_a
  sqlx::query("INSERT INTO workspace_memberships(workspace_id,user_id,personnel_level_id) VALUES($1,$2,$3)").bind(ws).bind(staff).bind(level).execute(&h.db).await.unwrap();
  let (status,_)=h.request_in_workspace("PUT","/permission-thresholds",&sys,&ws.to_string(),json!({"permission":"audit.read","minimum_rank":50})).await;assert_eq!(status,StatusCode::OK);
  let allowed:bool=sqlx::query_scalar("SELECT has_workspace_permission($1,$2,'audit.read',NULL)").bind(staff).bind(ws).fetch_one(&h.db).await.unwrap();assert!(allowed);
- assert_eq!(h.request_in_workspace("PUT","/permission-thresholds",&sys,&ws.to_string(),json!({"permission":"settings.manage","minimum_rank":1})).await.0,StatusCode::BAD_REQUEST);
- sqlx::query("INSERT INTO workspace_permission_thresholds(workspace_id,permission,minimum_rank) VALUES($1,'settings.manage',1)").bind(ws).execute(&h.db).await.unwrap();
  let allowed:bool=sqlx::query_scalar("SELECT has_workspace_permission($1,$2,'settings.manage',NULL)").bind(staff).bind(ws).fetch_one(&h.db).await.unwrap();assert!(!allowed);
  sqlx::query("INSERT INTO permission_grants(workspace_id,user_id,permission,scope_type) VALUES($1,$2,'settings.manage','global')").bind(ws).bind(staff).execute(&h.db).await.unwrap();
  let base=h.login().await;let staff_session=h.switch(&base,"staff").await;let(status,identity)=h.request_in_workspace("GET","/auth/me",&staff_session,&ws.to_string(),Value::Null).await;assert_eq!(status,StatusCode::OK);assert!(!identity["grants"].as_array().unwrap().iter().any(|grant|grant["permission"]=="settings.manage"));
  assert_eq!(h.request_in_workspace("GET","/permission-grants",&staff_session,&ws.to_string(),Value::Null).await.0,StatusCode::FORBIDDEN);
+ assert_eq!(h.request_in_workspace("PUT","/permission-thresholds",&sys,&ws.to_string(),json!({"permission":"settings.manage","minimum_rank":50})).await.0,StatusCode::OK);
+ let allowed:bool=sqlx::query_scalar("SELECT has_workspace_permission($1,$2,'settings.manage',NULL)").bind(staff).bind(ws).fetch_one(&h.db).await.unwrap();assert!(allowed);
+ let hr_id=h.id("hr").await; let other=h.id("staff2").await;
+ sqlx::query("INSERT INTO workspace_memberships(workspace_id,user_id,role) VALUES($1,$2,'hr'),($1,$3,'member')").bind(ws).bind(hr_id).bind(other).execute(&h.db).await.unwrap();
+ assert_eq!(h.request_in_workspace("PATCH",&format!("/users/{other}"),&hr,&ws.to_string(),json!({"personnel_level_id":level})).await.0,StatusCode::FORBIDDEN);
+ assert_eq!(h.request_in_workspace("PUT",&format!("/workspaces/{ws}/members/{other}"),&hr,&ws.to_string(),json!({"status":"active","personnel_level_id":level,"volunteer_eligible":false})).await.0,StatusCode::FORBIDDEN);
+ assert_eq!(h.request_in_workspace("POST","/bulk-changes/preview",&hr,&ws.to_string(),json!({"user_ids":[other],"operation":{"field":"personnel_level_id","value":level}})).await.0,StatusCode::FORBIDDEN);
+ let(status,identity)=h.request_in_workspace("GET","/auth/me",&staff_session,&ws.to_string(),Value::Null).await;assert_eq!(status,StatusCode::OK);assert!(!identity["user"]["is_system_admin"].as_bool().unwrap());
+ assert_eq!(h.request_in_workspace("PUT","/permission-thresholds",&staff_session,&ws.to_string(),json!({"permission":"settings.manage","minimum_rank":1})).await.0,StatusCode::FORBIDDEN);
+ assert_eq!(h.request_in_workspace("PUT","/permission-thresholds",&sys,&ws.to_string(),json!({"permission":"settings.manage","minimum_rank":null})).await.0,StatusCode::OK);
  let (status,_)=h.request_in_workspace("POST","/permission-grants",&sys,&ws.to_string(),json!({"user_id":staff,"permission":"requests.send","scope_type":"global","scope_id":null})).await;assert_eq!(status,StatusCode::BAD_REQUEST);
  let allowed:bool=sqlx::query_scalar("SELECT has_workspace_permission($1,$2,'audit.read',NULL)").bind(staff).bind(Uuid::parse_str("00000000-0000-4000-8000-000000000001").unwrap()).fetch_one(&h.db).await.unwrap();assert!(!allowed);
 }
@@ -216,6 +224,9 @@ async fn workspace_team_management_keeps_departments_separate(db: PgPool) {
  let h=Harness::new(db).await;let hr=h.login().await;let hr_id=h.id("hr").await;let staff=h.id("staff").await;let outsider=h.id("staff2").await;
  let ws:Uuid=sqlx::query_scalar("INSERT INTO workspaces(name) VALUES('NYFF') RETURNING id").fetch_one(&h.db).await.unwrap();
  sqlx::query("INSERT INTO workspace_memberships(workspace_id,user_id,role) VALUES($1,$2,'hr'),($1,$3,'member')").bind(ws).bind(hr_id).bind(staff).execute(&h.db).await.unwrap();
+ let level:Uuid=sqlx::query_scalar("INSERT INTO personnel_levels(workspace_id,slug,label,rank) VALUES($1,'lead','Lead',20) RETURNING id").bind(ws).fetch_one(&h.db).await.unwrap();
+ sqlx::query("UPDATE workspace_memberships SET personnel_level_id=$3 WHERE workspace_id=$1 AND user_id=$2").bind(ws).bind(staff).bind(level).execute(&h.db).await.unwrap();
+ sqlx::query("INSERT INTO workspace_permission_thresholds(workspace_id,permission,minimum_rank) VALUES($1,'people.read',20),($1,'people.edit',20)").bind(ws).execute(&h.db).await.unwrap();
  let dept:Uuid=sqlx::query_scalar("INSERT INTO departments(workspace_id,name,slug) VALUES($1,'Gaming','gaming') RETURNING id").bind(ws).fetch_one(&h.db).await.unwrap();
  sqlx::query("INSERT INTO user_departments(workspace_id,user_id,department_id) VALUES($1,$2,$3)").bind(ws).bind(staff).bind(dept).execute(&h.db).await.unwrap();
  assert_eq!(h.request_in_workspace("PATCH",&format!("/departments/{dept}"),&hr,&ws.to_string(),json!({"lead_user_id":outsider})).await.0,StatusCode::BAD_REQUEST);
@@ -223,6 +234,8 @@ async fn workspace_team_management_keeps_departments_separate(db: PgPool) {
  let base=h.login().await;let lead=h.switch(&base,"staff").await;
  let(status,members)=h.request_in_workspace("GET",&format!("/departments/{dept}/members"),&lead,&ws.to_string(),Value::Null).await;assert_eq!(status,StatusCode::OK);assert_eq!(members.as_array().unwrap().len(),1);
  assert_eq!(h.request_in_workspace("PATCH",&format!("/departments/{dept}/members/{staff}"),&lead,&ws.to_string(),json!({"membership_status":"inactive"})).await.0,StatusCode::OK);
+ assert_eq!(h.request_in_workspace("GET",&format!("/departments/{dept}/members"),&lead,&ws.to_string(),Value::Null).await.0,StatusCode::OK);
+ sqlx::query("DELETE FROM workspace_permission_thresholds WHERE workspace_id=$1 AND permission='people.read'").bind(ws).execute(&h.db).await.unwrap();
  assert_eq!(h.request_in_workspace("GET",&format!("/departments/{dept}/members"),&lead,&ws.to_string(),Value::Null).await.0,StatusCode::FORBIDDEN);
  assert_eq!(h.request("GET",&format!("/departments/{dept}/members"),Some(&hr),Value::Null).await.0,StatusCode::NOT_FOUND);
  let fwa_dept=h.dept("Registration").await;assert_eq!(h.request_in_workspace("PATCH",&format!("/departments/{fwa_dept}"),&hr,&ws.to_string(),json!({"name":"Wrong"})).await.0,StatusCode::FORBIDDEN);
@@ -290,7 +303,7 @@ async fn volunteer_hours_and_qr_approvals_stay_with_their_workspace(db:PgPool){
  let level:Uuid=sqlx::query_scalar("INSERT INTO personnel_levels(workspace_id,slug,label,rank) VALUES($1,'staff','Staff',10) RETURNING id").bind(ws).fetch_one(&h.db).await.unwrap();
  let dept:Uuid=sqlx::query_scalar("INSERT INTO departments(workspace_id,name,slug) VALUES($1,'NYFF gaming','gaming') RETURNING id").bind(ws).fetch_one(&h.db).await.unwrap();
  sqlx::query("INSERT INTO workspace_memberships(workspace_id,user_id,role,volunteer_eligible,personnel_level_id) VALUES($1,$2,'hr',false,NULL),($1,$3,'member',true,NULL),($1,$4,'member',false,$5)").bind(ws).bind(actor).bind(volunteer_id).bind(staff_id).bind(level).execute(&h.db).await.unwrap();
- sqlx::query("INSERT INTO permission_grants(workspace_id,user_id,permission,scope_type) VALUES($1,$2,'volunteer.time.submit','global'),($1,$3,'volunteer.time.submit','global')").bind(ws).bind(volunteer_id).bind(staff_id).execute(&h.db).await.unwrap();
+ sqlx::query("INSERT INTO workspace_permission_thresholds(workspace_id,permission,minimum_rank) VALUES($1,'volunteer.time.approve',10)").bind(ws).execute(&h.db).await.unwrap();
  let base=h.login().await;let volunteer=h.switch(&base,"volunteer").await;let base=h.login().await;let staff=h.switch(&base,"staff").await;
  let body=json!({"department_id":dept,"work_date":chrono::Utc::now().date_naive(),"minutes_worked":90,"work_description":"Helped in gaming"});
  assert_eq!(h.request_in_workspace("POST","/volunteer/entries",&staff,&ws.to_string(),body.clone()).await.0,StatusCode::BAD_REQUEST);
@@ -299,6 +312,9 @@ async fn volunteer_hours_and_qr_approvals_stay_with_their_workspace(db:PgPool){
  assert_eq!(h.request_in_workspace("POST",&format!("/volunteer/entries/{id}/submit"),&volunteer,&ws.to_string(),json!({})).await.0,StatusCode::OK);
  let(status,qr)=h.request_in_workspace("POST",&format!("/volunteer/entries/{id}/approval-qr"),&volunteer,&ws.to_string(),json!({})).await;assert_eq!(status,StatusCode::OK,"{qr}");
  let url=reqwest::Url::parse(qr["url"].as_str().unwrap()).unwrap();let token=url.query_pairs().find(|(key,_)|key=="t").unwrap().1.into_owned();assert_eq!(url.query_pairs().find(|(key,_)|key=="workspace").unwrap().1,ws.to_string());
+ sqlx::query("DELETE FROM workspace_permission_thresholds WHERE workspace_id=$1 AND permission='volunteer.time.approve'").bind(ws).execute(&h.db).await.unwrap();
+ assert_eq!(h.request_in_workspace("GET",&format!("/volunteer/approval-preview?token={token}"),&staff,&ws.to_string(),Value::Null).await.0,StatusCode::FORBIDDEN);
+ sqlx::query("INSERT INTO workspace_permission_thresholds(workspace_id,permission,minimum_rank) VALUES($1,'volunteer.time.approve',10)").bind(ws).execute(&h.db).await.unwrap();
  assert_eq!(h.request("GET",&format!("/volunteer/approval-preview?token={token}"),Some(&staff),Value::Null).await.0,StatusCode::CONFLICT);
  assert_eq!(h.request_in_workspace("GET",&format!("/volunteer/approval-preview?token={token}"),&staff,&ws.to_string(),Value::Null).await.0,StatusCode::OK);
  assert_eq!(h.request_in_workspace("GET",&format!("/volunteer/approval-preview?token={token}"),&volunteer,&ws.to_string(),Value::Null).await.0,StatusCode::FORBIDDEN);

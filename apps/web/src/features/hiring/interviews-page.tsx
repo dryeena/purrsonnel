@@ -16,7 +16,7 @@ import { useData } from '../../hooks/use-data';
 import { useAuth } from '../../lib/auth';
 import { date } from '../../lib/date';
 import { refresh } from '../../lib/events';
-import { can, global } from '../../lib/permissions';
+import { can } from '../../lib/permissions';
 import { api } from '../../services/api-client';
 import type { Row } from '../../types/api';
 import { InterviewEditor } from '../lifecycle';
@@ -115,7 +115,8 @@ export function Interviews(_: { path?: string }) {
                       Notes
                     </button>
                   )}
-                  {(i.hiring_owner_user_id === me.user.id || global(me, 'interviews.finalize')) &&
+                  {((i.hiring_owner_user_id === me.user.id && can(me, 'interviews.finalize')) ||
+                    can(me, 'workspace.roles.manage')) &&
                     ['submitted', 'screening', 'interviewing', 'offered'].includes(
                       i.application_status,
                     ) && (

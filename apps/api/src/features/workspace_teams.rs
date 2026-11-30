@@ -111,11 +111,15 @@ async fn check_team(
     id: Uuid,
     permission: &str,
 ) -> Result<()> {
-    let row=state.db.query_one(sql("SELECT COALESCE(d.lead_user_id=$3,false) AND EXISTS(SELECT 1 FROM user_departments m WHERE m.workspace_id=d.workspace_id AND m.department_id=d.id AND m.user_id=$3 AND m.ended_at IS NULL AND m.membership_status='active') FROM departments d WHERE d.workspace_id=$1 AND d.id=$2",vec![actor.workspace_id.into(),id.into(),actor.id.into()])).await?.ok_or_else(ApiError::missing)?;
-    let lead: bool = row.try_get_by_index(0)?;
-    if !lead {
-        actor.require(state, permission, Some(id)).await?;
-    }
+    state
+        .db
+        .query_one(sql(
+            "SELECT id FROM departments WHERE workspace_id=$1 AND id=$2",
+            vec![actor.workspace_id.into(), id.into()],
+        ))
+        .await?
+        .ok_or_else(ApiError::missing)?;
+    actor.require(state, permission, Some(id)).await?;
     Ok(())
 }
 

@@ -24,6 +24,24 @@ pub fn hash(value: &str) -> String {
     use sha2::{Digest, Sha256};
     hex::encode(Sha256::digest(value.as_bytes()))
 }
+
+/// Only a system administrator may assign a level that grants settings access.
+pub async fn require_assignable_level<C: sea_orm::ConnectionTrait>(
+    db: &C,
+    actor: Uuid,
+    workspace: Uuid,
+    level: Uuid,
+) -> Result<()> {
+    use sea_orm::{DbBackend, Statement};
+    let allowed: bool = db.query_one(Statement::from_sql_and_values(DbBackend::Postgres,
+        "SELECT EXISTS(SELECT 1 FROM system_administrators WHERE user_id=$1) OR NOT EXISTS(SELECT 1 FROM personnel_levels l JOIN workspace_permission_thresholds t ON t.workspace_id=l.workspace_id AND t.permission='settings.manage' WHERE l.id=$3 AND l.workspace_id=$2 AND l.rank>=t.minimum_rank)",
+        vec![actor.into(),workspace.into(),level.into()])).await?.ok_or_else(ApiError::forbidden)?.try_get_by_index(0)?;
+    if allowed {
+        Ok(())
+    } else {
+        Err(ApiError::forbidden())
+    }
+}
 pub fn cookie(headers: &HeaderMap) -> Option<&str> {
     headers
         .get("cookie")?
@@ -133,12 +151,25 @@ impl FromRequestParts<AppState> for WorkspacePrincipal {
 impl WorkspacePrincipal {
     pub async fn person(&self, state: &AppState, subject: Uuid, permission: &str) -> Result<()> {
         use sea_orm::{ConnectionTrait, DbBackend, Statement};
-        let row = state.db.query_one(Statement::from_sql_and_values(
-            DbBackend::Postgres,
-            "SELECT visible_workspace_person($1,$2,$3,$4)",
-            vec![self.id.into(), self.workspace_id.into(), subject.into(), permission.to_owned().into()],
-        )).await?.ok_or_else(ApiError::forbidden)?;
-        if row.try_get_by_index::<bool>(0)? { Ok(()) } else { Err(ApiError::forbidden()) }
+        let row = state
+            .db
+            .query_one(Statement::from_sql_and_values(
+                DbBackend::Postgres,
+                "SELECT visible_workspace_person($1,$2,$3,$4)",
+                vec![
+                    self.id.into(),
+                    self.workspace_id.into(),
+                    subject.into(),
+                    permission.to_owned().into(),
+                ],
+            ))
+            .await?
+            .ok_or_else(ApiError::forbidden)?;
+        if row.try_get_by_index::<bool>(0)? {
+            Ok(())
+        } else {
+            Err(ApiError::forbidden())
+        }
     }
     pub async fn require(
         &self,
@@ -198,7 +229,10 @@ pub async fn csrf(
             || path == "/api/v1/people-page-fields"
             || path == "/api/v1/permission-thresholds"
             || path == "/api/v1/levels"
-            || (req.method() == axum::http::Method::PATCH && path.strip_prefix("/api/v1/position-levels/").is_some_and(|id| Uuid::parse_str(id).is_ok()))
+            || (req.method() == axum::http::Method::PATCH
+                && path
+                    .strip_prefix("/api/v1/position-levels/")
+                    .is_some_and(|id| Uuid::parse_str(id).is_ok()))
             || path == "/api/v1/permission-grants"
             || path.starts_with("/api/v1/permission-grants/")
             || path == "/api/v1/dashboard"
@@ -211,20 +245,47 @@ pub async fn csrf(
             || path == "/api/v1/requests/recipients"
             || path.strip_prefix("/api/v1/requests/").is_some_and(|tail| {
                 (req.method() == axum::http::Method::GET && Uuid::parse_str(tail).is_ok())
-                    || (req.method() == axum::http::Method::POST && tail.strip_suffix("/respond").is_some_and(|id| Uuid::parse_str(id).is_ok()))
-                    || ((req.method() == axum::http::Method::GET || req.method() == axum::http::Method::PUT) && tail.strip_suffix("/follow-up").is_some_and(|id| Uuid::parse_str(id).is_ok()))
-                    || (req.method() == axum::http::Method::POST && tail.strip_suffix("/remind").is_some_and(|id| Uuid::parse_str(id).is_ok()))
+                    || (req.method() == axum::http::Method::POST
+                        && tail
+                            .strip_suffix("/respond")
+                            .is_some_and(|id| Uuid::parse_str(id).is_ok()))
+                    || ((req.method() == axum::http::Method::GET
+                        || req.method() == axum::http::Method::PUT)
+                        && tail
+                            .strip_suffix("/follow-up")
+                            .is_some_and(|id| Uuid::parse_str(id).is_ok()))
+                    || (req.method() == axum::http::Method::POST
+                        && tail
+                            .strip_suffix("/remind")
+                            .is_some_and(|id| Uuid::parse_str(id).is_ok()))
             })
             || (path == "/api/v1/users" && req.method() == axum::http::Method::GET)
-            || ((req.method() == axum::http::Method::GET || req.method() == axum::http::Method::PATCH)
-                && path.strip_prefix("/api/v1/users/").is_some_and(|tail| !tail.contains('/')))
+            || ((req.method() == axum::http::Method::GET
+                || req.method() == axum::http::Method::PATCH)
+                && path
+                    .strip_prefix("/api/v1/users/")
+                    .is_some_and(|tail| !tail.contains('/')))
             || (req.method() == axum::http::Method::GET
-                && path.strip_prefix("/api/v1/users/").and_then(|tail| tail.strip_suffix("/directs")).is_some_and(|id| Uuid::parse_str(id).is_ok()))
-            || ((req.method() == axum::http::Method::GET || req.method() == axum::http::Method::PATCH)
-                && path.strip_prefix("/api/v1/users/").and_then(|tail| tail.strip_suffix("/profile-fields")).is_some_and(|id| Uuid::parse_str(id).is_ok()))
+                && path
+                    .strip_prefix("/api/v1/users/")
+                    .and_then(|tail| tail.strip_suffix("/directs"))
+                    .is_some_and(|id| Uuid::parse_str(id).is_ok()))
+            || ((req.method() == axum::http::Method::GET
+                || req.method() == axum::http::Method::PATCH)
+                && path
+                    .strip_prefix("/api/v1/users/")
+                    .and_then(|tail| tail.strip_suffix("/profile-fields"))
+                    .is_some_and(|id| Uuid::parse_str(id).is_ok()))
             || path.strip_prefix("/api/v1/users/").is_some_and(|tail| {
-                if let Some(id)=tail.strip_suffix("/service-years") { return req.method()==axum::http::Method::GET && Uuid::parse_str(id).is_ok(); }
-                if let Some((id,year))=tail.split_once("/service-years/") { return (req.method()==axum::http::Method::PUT || req.method()==axum::http::Method::DELETE) && Uuid::parse_str(id).is_ok() && year.parse::<i32>().is_ok(); }
+                if let Some(id) = tail.strip_suffix("/service-years") {
+                    return req.method() == axum::http::Method::GET && Uuid::parse_str(id).is_ok();
+                }
+                if let Some((id, year)) = tail.split_once("/service-years/") {
+                    return (req.method() == axum::http::Method::PUT
+                        || req.method() == axum::http::Method::DELETE)
+                        && Uuid::parse_str(id).is_ok()
+                        && year.parse::<i32>().is_ok();
+                }
                 false
             })
             || path == "/api/v1/departments"
@@ -236,21 +297,81 @@ pub async fn csrf(
             || path == "/api/v1/bulk-changes"
             || path.starts_with("/api/v1/bulk-changes/")
             || path.starts_with("/api/v1/volunteer/")
-            || (req.method() == axum::http::Method::GET && ["/api/v1/positions","/api/v1/applications","/api/v1/interviews"].contains(&path))
-            || (req.method() == axum::http::Method::POST && ["/api/v1/positions","/api/v1/applications","/api/v1/interviews"].contains(&path))
+            || (req.method() == axum::http::Method::GET
+                && [
+                    "/api/v1/positions",
+                    "/api/v1/applications",
+                    "/api/v1/interviews",
+                ]
+                .contains(&path))
+            || (req.method() == axum::http::Method::POST
+                && [
+                    "/api/v1/positions",
+                    "/api/v1/applications",
+                    "/api/v1/interviews",
+                ]
+                .contains(&path))
             || path == "/api/v1/default-questions"
             || path == "/api/v1/form-templates"
-            || (req.method() == axum::http::Method::POST && path.strip_prefix("/api/v1/form-templates/").and_then(|tail| tail.strip_suffix("/versions")).is_some_and(|id| Uuid::parse_str(id).is_ok()))
-            || (req.method() == axum::http::Method::GET && ["/api/v1/positions/","/api/v1/applications/","/api/v1/interviews/"].iter().any(|prefix| path.strip_prefix(prefix).is_some_and(|id| Uuid::parse_str(id).is_ok())))
-            || (req.method() == axum::http::Method::PATCH && path.strip_prefix("/api/v1/applications/").is_some_and(|id| Uuid::parse_str(id).is_ok()))
-            || (req.method() == axum::http::Method::PATCH && path.strip_prefix("/api/v1/positions/").is_some_and(|id| Uuid::parse_str(id).is_ok()))
-            || (req.method() == axum::http::Method::PATCH && path.strip_prefix("/api/v1/interviews/").is_some_and(|id| Uuid::parse_str(id).is_ok()))
-            || (req.method() == axum::http::Method::POST && path.strip_prefix("/api/v1/interviews/").and_then(|tail| tail.strip_suffix("/interviewers")).is_some_and(|id| Uuid::parse_str(id).is_ok()))
-            || (req.method() == axum::http::Method::POST && path.strip_prefix("/api/v1/positions/").and_then(|tail| tail.strip_suffix("/owner")).is_some_and(|id| Uuid::parse_str(id).is_ok()))
-            || (req.method() == axum::http::Method::POST && path.strip_prefix("/api/v1/applications/").and_then(|tail| tail.strip_suffix("/submit")).is_some_and(|id| Uuid::parse_str(id).is_ok()))
-            || (req.method() == axum::http::Method::POST && path.strip_prefix("/api/v1/applications/").and_then(|tail| tail.strip_suffix("/finalize")).is_some_and(|id| Uuid::parse_str(id).is_ok()))
-            || (req.method() == axum::http::Method::PUT && path.strip_prefix("/api/v1/interviews/").and_then(|tail| tail.strip_suffix("/my-decision")).is_some_and(|id| Uuid::parse_str(id).is_ok()))
-            || ((req.method() == axum::http::Method::GET || req.method() == axum::http::Method::POST) && path.strip_prefix("/api/v1/interviews/").and_then(|tail| tail.strip_suffix("/notes")).is_some_and(|id| Uuid::parse_str(id).is_ok()))
+            || (req.method() == axum::http::Method::POST
+                && path
+                    .strip_prefix("/api/v1/form-templates/")
+                    .and_then(|tail| tail.strip_suffix("/versions"))
+                    .is_some_and(|id| Uuid::parse_str(id).is_ok()))
+            || (req.method() == axum::http::Method::GET
+                && [
+                    "/api/v1/positions/",
+                    "/api/v1/applications/",
+                    "/api/v1/interviews/",
+                ]
+                .iter()
+                .any(|prefix| {
+                    path.strip_prefix(prefix)
+                        .is_some_and(|id| Uuid::parse_str(id).is_ok())
+                }))
+            || (req.method() == axum::http::Method::PATCH
+                && path
+                    .strip_prefix("/api/v1/applications/")
+                    .is_some_and(|id| Uuid::parse_str(id).is_ok()))
+            || (req.method() == axum::http::Method::PATCH
+                && path
+                    .strip_prefix("/api/v1/positions/")
+                    .is_some_and(|id| Uuid::parse_str(id).is_ok()))
+            || (req.method() == axum::http::Method::PATCH
+                && path
+                    .strip_prefix("/api/v1/interviews/")
+                    .is_some_and(|id| Uuid::parse_str(id).is_ok()))
+            || (req.method() == axum::http::Method::POST
+                && path
+                    .strip_prefix("/api/v1/interviews/")
+                    .and_then(|tail| tail.strip_suffix("/interviewers"))
+                    .is_some_and(|id| Uuid::parse_str(id).is_ok()))
+            || (req.method() == axum::http::Method::POST
+                && path
+                    .strip_prefix("/api/v1/positions/")
+                    .and_then(|tail| tail.strip_suffix("/owner"))
+                    .is_some_and(|id| Uuid::parse_str(id).is_ok()))
+            || (req.method() == axum::http::Method::POST
+                && path
+                    .strip_prefix("/api/v1/applications/")
+                    .and_then(|tail| tail.strip_suffix("/submit"))
+                    .is_some_and(|id| Uuid::parse_str(id).is_ok()))
+            || (req.method() == axum::http::Method::POST
+                && path
+                    .strip_prefix("/api/v1/applications/")
+                    .and_then(|tail| tail.strip_suffix("/finalize"))
+                    .is_some_and(|id| Uuid::parse_str(id).is_ok()))
+            || (req.method() == axum::http::Method::PUT
+                && path
+                    .strip_prefix("/api/v1/interviews/")
+                    .and_then(|tail| tail.strip_suffix("/my-decision"))
+                    .is_some_and(|id| Uuid::parse_str(id).is_ok()))
+            || ((req.method() == axum::http::Method::GET
+                || req.method() == axum::http::Method::POST)
+                && path
+                    .strip_prefix("/api/v1/interviews/")
+                    .and_then(|tail| tail.strip_suffix("/notes"))
+                    .is_some_and(|id| Uuid::parse_str(id).is_ok()))
             || path == "/api/v1/events"
             || path.starts_with("/api/v1/events/")
             || path == "/api/v1/workspaces"

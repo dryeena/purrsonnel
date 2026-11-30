@@ -4,7 +4,7 @@ import { Avatar, Empty, ErrorBox, Loading, PageHead, Panel, Status } from '../..
 import { useData } from '../../hooks/use-data';
 import { useAuth } from '../../lib/auth';
 import { date } from '../../lib/date';
-import { can, global } from '../../lib/permissions';
+import { can } from '../../lib/permissions';
 import type { Row } from '../../types/api';
 
 import { ApplicationDetails } from './application-details';
@@ -107,8 +107,9 @@ export function Applications(_: { path?: string }) {
                               Schedule interview
                             </button>
                           )}
-                        {(a.hiring_owner_user_id === me.user.id ||
-                          global(me, 'interviews.finalize')) &&
+                        {((a.hiring_owner_user_id === me.user.id &&
+                          can(me, 'interviews.finalize')) ||
+                          can(me, 'workspace.roles.manage')) &&
                           ['submitted', 'screening', 'interviewing', 'offered'].includes(
                             a.status,
                           ) && (

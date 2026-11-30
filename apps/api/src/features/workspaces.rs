@@ -274,8 +274,14 @@ pub async fn create_person(
     Json(body): Json<CreatePerson>,
 ) -> Result<Json<Value>> {
     validation::text(body.display_name.trim(), 120)?;
-    let email = body.email.map(|value| value.trim().to_owned()).filter(|value| !value.is_empty());
-    if email.as_ref().is_some_and(|value| value.len() > 254 || !value.contains('@')) {
+    let email = body
+        .email
+        .map(|value| value.trim().to_owned())
+        .filter(|value| !value.is_empty());
+    if email
+        .as_ref()
+        .is_some_and(|value| value.len() > 254 || !value.contains('@'))
+    {
         return Err(ApiError::bad("Invalid contact email"));
     }
     let tx = state.db.begin().await?;
@@ -337,7 +343,10 @@ pub async fn events(
         "SELECT to_jsonb(e) FROM event_editions e WHERE e.workspace_id=$1 ORDER BY e.year DESC,e.name,e.id",
         vec![workspace.into()],
     )).await?;
-    let events: Vec<Value> = rows.into_iter().map(|row| row.try_get_by_index(0)).collect::<std::result::Result<_,_>>()?;
+    let events: Vec<Value> = rows
+        .into_iter()
+        .map(|row| row.try_get_by_index(0))
+        .collect::<std::result::Result<_, _>>()?;
     Ok(Json(json!(events)))
 }
 
@@ -378,6 +387,11 @@ pub async fn update_membership(
         ));
     }
     if let Some(level) = body.personnel_level_id {
+        if before["personnel_level_id"].as_str() != Some(level.to_string().as_str())
+            || (body.status == "active" && before["status"] != "active")
+        {
+            crate::auth::require_assignable_level(&tx, actor.id, workspace, level).await?;
+        }
         let valid:bool=tx.query_one(Statement::from_sql_and_values(
             DbBackend::Postgres,"SELECT EXISTS(SELECT 1 FROM personnel_levels WHERE id=$1 AND workspace_id=$2 AND active)",
             vec![level.into(),workspace.into()],

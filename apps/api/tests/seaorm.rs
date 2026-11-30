@@ -27,7 +27,7 @@ fn seaorm_errors_do_not_expose_query_values_to_api_clients(){
 async fn seaorm_migrations_bootstrap_once_and_register_all_versions(db:PgPool){
  let orm=sea_orm::SqlxPostgresConnector::from_sqlx_postgres_pool(db);
  migrations::up(&orm).await.unwrap();migrations::up(&orm).await.unwrap();
- assert_eq!(migrations::Migrator::get_applied_migrations(&orm).await.unwrap().len(),12);
+ assert_eq!(migrations::Migrator::get_applied_migrations(&orm).await.unwrap().len(),13);
  let columns=orm.query_all(sea_orm::Statement::from_string(DbBackend::Postgres,"SELECT column_name FROM information_schema.columns WHERE table_name='term_versions'")).await.unwrap();
  assert!(columns.iter().any(|row|row.try_get::<String>("","column_name").unwrap()=="form_schema_json"));
  let profile_columns=orm.query_all(sea_orm::Statement::from_string(DbBackend::Postgres,"SELECT column_name FROM information_schema.columns WHERE table_name='profile_field_definitions'")).await.unwrap();
@@ -232,6 +232,8 @@ async fn development_load_fixture_is_repeatable_and_shares_exactly_forty_people(
  let preserved:i32=sqlx::query_scalar("SELECT minimum_rank FROM workspace_permission_thresholds WHERE workspace_id=$1 AND permission='people.read'").bind(fwa).fetch_one(&db).await.unwrap();assert_eq!(preserved,30);
  let levels:i64=sqlx::query_scalar("SELECT count(*) FROM personnel_levels WHERE workspace_id=$1 AND rank IN (10,20,30)").bind(nyff).fetch_one(&db).await.unwrap();assert_eq!(levels,3);
  let configured:i64=sqlx::query_scalar("SELECT count(*) FROM workspace_permission_thresholds WHERE workspace_id IN ($1,$2)").bind(fwa).bind(nyff).fetch_one(&db).await.unwrap();assert_eq!(configured,20);
+ let settings_levels:i64=sqlx::query_scalar("SELECT count(*) FROM personnel_levels WHERE workspace_id IN ($1,$2) AND rank=50").bind(fwa).bind(nyff).fetch_one(&db).await.unwrap();assert_eq!(settings_levels,2);
+ let delegated:i64=sqlx::query_scalar("SELECT count(*) FROM workspace_permission_thresholds WHERE permission='settings.manage'").fetch_one(&db).await.unwrap();assert_eq!(delegated,0);
  let areas:i64=sqlx::query_scalar("SELECT count(*) FROM departments WHERE workspace_id=$1 AND name IN ('Gaming','Panels and Workshops','Vendor Hall')").bind(fwa).fetch_one(&db).await.unwrap();assert_eq!(areas,3);
  let overlap:i64=sqlx::query_scalar("SELECT count(*) FROM workspace_memberships WHERE volunteer_eligible AND personnel_level_id IS NOT NULL").fetch_one(&db).await.unwrap();assert_eq!(overlap,0);
  let separate:i64=sqlx::query_scalar("SELECT count(*) FROM workspace_memberships a JOIN workspace_memberships b ON b.user_id=a.user_id JOIN departments x ON x.id=a.primary_department_id JOIN departments y ON y.id=b.primary_department_id WHERE a.workspace_id=$1 AND b.workspace_id=$2 AND x.workspace_id=$1 AND y.workspace_id=$2").bind(fwa).bind(nyff).fetch_one(&db).await.unwrap();assert_eq!(separate,40);

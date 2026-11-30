@@ -233,7 +233,7 @@ pub async fn qr(
 }
 
 async fn staff_approver<C: ConnectionTrait>(db: &C, actor: &WorkspacePrincipal) -> Result<()> {
-    let row=db.query_one(sql("SELECT u.id FROM users u JOIN workspace_memberships m ON m.user_id=u.id WHERE u.id=$1 AND u.status='active' AND m.workspace_id=$2 AND m.status='active' AND m.personnel_level_id IS NOT NULL FOR SHARE OF u,m",vec![actor.id.into(),actor.workspace_id.into()])).await?;
+    let row=db.query_one(sql("SELECT u.id FROM users u JOIN workspace_memberships m ON m.user_id=u.id WHERE u.id=$1 AND u.status='active' AND m.workspace_id=$2 AND m.status='active' AND m.personnel_level_id IS NOT NULL AND has_workspace_permission(u.id,m.workspace_id,'volunteer.time.approve',NULL) FOR SHARE OF u,m",vec![actor.id.into(),actor.workspace_id.into()])).await?;
     if row.is_some() {
         Ok(())
     } else {

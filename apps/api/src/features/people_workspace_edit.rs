@@ -64,6 +64,11 @@ pub async fn update(
     let old_level = before["personnel_level_id"]
         .as_str()
         .and_then(|value| Uuid::parse_str(value).ok());
+    if body.status.as_deref() == Some("active") && before["status"] != "active" {
+        if let Some(level) = body.personnel_level_id.or(old_level) {
+            crate::auth::require_assignable_level(&tx, actor.id, actor.workspace_id, level).await?;
+        }
+    }
     let level = body.personnel_level_id.or(old_level);
     let volunteer = if body.personnel_level_id.is_some() {
         false
@@ -75,6 +80,9 @@ pub async fn update(
         return Err(ApiError::bad("Staff and volunteer roles are separate"));
     }
     if let Some(level) = body.personnel_level_id {
+        if Some(level) != old_level {
+            crate::auth::require_assignable_level(&tx, actor.id, actor.workspace_id, level).await?;
+        }
         let valid: bool = tx.query_one(sql("SELECT EXISTS(SELECT 1 FROM personnel_levels WHERE id=$1 AND workspace_id=$2 AND active)", vec![level.into(), actor.workspace_id.into()])).await?.ok_or_else(ApiError::missing)?.try_get_by_index(0)?;
         if !valid {
             return Err(ApiError::bad(

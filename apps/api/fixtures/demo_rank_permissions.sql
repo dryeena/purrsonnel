@@ -6,6 +6,12 @@ SELECT w.id, level.slug, level.label, level.rank
 FROM workspaces w CROSS JOIN (VALUES ('lead','Lead',20),('director','Director',30)) AS level(slug,label,rank)
 WHERE w.name='NYFF'
 ON CONFLICT DO NOTHING;
+-- Rank 50 is available for optional settings delegation; no person is assigned
+-- this level and settings access is not enabled by default.
+INSERT INTO personnel_levels(workspace_id,slug,label,rank)
+SELECT w.id,'settings-administrator','Settings administrator',50
+FROM workspaces w WHERE w.name IN ('FWA','NYFF')
+ON CONFLICT DO NOTHING;
 
 INSERT INTO workspace_permission_thresholds(workspace_id,permission,minimum_rank)
 SELECT w.id, capability.permission, capability.rank
