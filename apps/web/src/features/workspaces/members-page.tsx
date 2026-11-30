@@ -70,6 +70,10 @@ function MemberEditor({
       {message && <p role="status">{message}</p>}
       <section>
         <h3>Workspace HR access</h3>
+        <p class="small-note">
+          Enabling HR sets at least the HR personnel rank. Ordinary permissions follow rank; turning
+          off HR administration does not change the personnel level.
+        </p>
         <label class="check-field">
           <input
             type="checkbox"

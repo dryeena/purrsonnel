@@ -132,8 +132,10 @@ pub async fn set_threshold(
     }
     let tx = state.db.begin().await?;
     if let Some(rank) = body.minimum_rank {
-        tx.execute(sql("INSERT INTO workspace_permission_thresholds(workspace_id,permission,minimum_rank) VALUES($1,$2,$3) ON CONFLICT(workspace_id,permission) DO UPDATE SET minimum_rank=EXCLUDED.minimum_rank", vec![actor.workspace_id.into(),body.permission.clone().into(),rank.into()])).await?;
+        tx.execute(sql("DELETE FROM workspace_permission_disabled WHERE workspace_id=$1 AND permission=$2",vec![actor.workspace_id.into(),body.permission.clone().into()])).await?;
+        tx.execute(sql("INSERT INTO workspace_permission_thresholds(workspace_id,permission,minimum_rank,source) VALUES($1,$2,$3,'custom') ON CONFLICT(workspace_id,permission) DO UPDATE SET minimum_rank=EXCLUDED.minimum_rank,source='custom'", vec![actor.workspace_id.into(),body.permission.clone().into(),rank.into()])).await?;
     } else {
+        tx.execute(sql("INSERT INTO workspace_permission_disabled(workspace_id,permission) VALUES($1,$2) ON CONFLICT DO NOTHING",vec![actor.workspace_id.into(),body.permission.clone().into()])).await?;
         tx.execute(sql(
             "DELETE FROM workspace_permission_thresholds WHERE workspace_id=$1 AND permission=$2",
             vec![actor.workspace_id.into(), body.permission.clone().into()],

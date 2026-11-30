@@ -62,9 +62,11 @@ pub async fn set_threshold(
     }
     let mut tx = s.db.begin().await?;
     if let Some(rank) = b.minimum_rank {
+        tx.execute(Statement::from_sql_and_values(DbBackend::Postgres,"DELETE FROM workspace_permission_disabled WHERE workspace_id='00000000-0000-4000-8000-000000000001' AND permission=$1",vec![b.permission.clone().into()])).await?;
         tx.execute(Statement::from_sql_and_values(DbBackend::Postgres,"INSERT INTO permission_thresholds(permission,minimum_rank) VALUES($1,$2) ON CONFLICT(permission) DO UPDATE SET minimum_rank=EXCLUDED.minimum_rank",vec![b.permission.clone().into(),rank.into()])).await?;
-        tx.execute(Statement::from_sql_and_values(DbBackend::Postgres,"INSERT INTO workspace_permission_thresholds(workspace_id,permission,minimum_rank) VALUES('00000000-0000-4000-8000-000000000001',$1,$2) ON CONFLICT(workspace_id,permission) DO UPDATE SET minimum_rank=EXCLUDED.minimum_rank",vec![b.permission.clone().into(),rank.into()])).await?;
+        tx.execute(Statement::from_sql_and_values(DbBackend::Postgres,"INSERT INTO workspace_permission_thresholds(workspace_id,permission,minimum_rank,source) VALUES('00000000-0000-4000-8000-000000000001',$1,$2,'custom') ON CONFLICT(workspace_id,permission) DO UPDATE SET minimum_rank=EXCLUDED.minimum_rank,source='custom'",vec![b.permission.clone().into(),rank.into()])).await?;
     } else {
+        tx.execute(Statement::from_sql_and_values(DbBackend::Postgres,"INSERT INTO workspace_permission_disabled(workspace_id,permission) VALUES('00000000-0000-4000-8000-000000000001',$1) ON CONFLICT DO NOTHING",vec![b.permission.clone().into()])).await?;
         tx.execute(Statement::from_sql_and_values(
             DbBackend::Postgres,
             "DELETE FROM permission_thresholds WHERE permission=$1",

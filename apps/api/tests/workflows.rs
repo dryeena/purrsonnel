@@ -181,6 +181,25 @@ async fn custom_profile_fields_and_search_stay_with_their_workspace(db: PgPool) 
 }
 
 #[sqlx::test(migrations="./migrations")]
+async fn workspace_hr_ordinary_access_follows_rank_thresholds(db: PgPool) {
+ let h=Harness::new(db).await; let base=h.login().await; let hr_id=h.id("hr").await;
+ let workspace=Uuid::parse_str("00000000-0000-4000-8000-000000000001").unwrap();
+ let rank:i32=sqlx::query_scalar("SELECT l.rank FROM workspace_memberships m JOIN personnel_levels l ON l.id=m.personnel_level_id WHERE m.workspace_id=$1 AND m.user_id=$2").bind(workspace).bind(hr_id).fetch_one(&h.db).await.unwrap();assert!(rank>=35);
+ let allowed=||sqlx::query_scalar::<_,bool>("SELECT has_workspace_permission($1,$2,'people.bulk_update',NULL)").bind(hr_id).bind(workspace).fetch_one(&h.db);
+ assert!(allowed().await.unwrap());
+ sqlx::query("UPDATE workspace_permission_thresholds SET minimum_rank=40 WHERE workspace_id=$1 AND permission='people.bulk_update'").bind(workspace).execute(&h.db).await.unwrap();
+ assert!(!allowed().await.unwrap());
+ let can_manage:bool=sqlx::query_scalar("SELECT has_workspace_permission($1,$2,'workspace.roles.manage',NULL)").bind(hr_id).bind(workspace).fetch_one(&h.db).await.unwrap();assert!(can_manage);
+ assert_eq!(h.request("GET","/bulk-changes",Some(&base),Value::Null).await.0,StatusCode::FORBIDDEN);
+ let other=h.id("staff").await;
+ let sys_session=h.switch(&base,"sys").await;
+ assert_eq!(h.request("PUT","/permission-thresholds",Some(&sys_session),json!({"permission":"people.bulk_update","minimum_rank":null})).await.0,StatusCode::OK);
+ sqlx::query("UPDATE workspace_memberships SET role='hr' WHERE workspace_id=$1 AND user_id=$2").bind(workspace).bind(other).execute(&h.db).await.unwrap();
+ sqlx::raw_sql(include_str!("../fixtures/demo_rank_permissions.sql")).execute(&h.db).await.unwrap();
+ assert!(!allowed().await.unwrap());
+}
+
+#[sqlx::test(migrations="./migrations")]
 async fn ordinary_individual_grants_are_rejected_for_system_administrators(db: PgPool) {
  let h=Harness::new(db).await;let hr=h.login().await;let sys=h.switch(&hr,"sys").await;
  let target=h.id("staff").await;
@@ -226,7 +245,7 @@ async fn workspace_team_management_keeps_departments_separate(db: PgPool) {
  sqlx::query("INSERT INTO workspace_memberships(workspace_id,user_id,role) VALUES($1,$2,'hr'),($1,$3,'member')").bind(ws).bind(hr_id).bind(staff).execute(&h.db).await.unwrap();
  let level:Uuid=sqlx::query_scalar("INSERT INTO personnel_levels(workspace_id,slug,label,rank) VALUES($1,'lead','Lead',20) RETURNING id").bind(ws).fetch_one(&h.db).await.unwrap();
  sqlx::query("UPDATE workspace_memberships SET personnel_level_id=$3 WHERE workspace_id=$1 AND user_id=$2").bind(ws).bind(staff).bind(level).execute(&h.db).await.unwrap();
- sqlx::query("INSERT INTO workspace_permission_thresholds(workspace_id,permission,minimum_rank) VALUES($1,'people.read',20),($1,'people.edit',20)").bind(ws).execute(&h.db).await.unwrap();
+ sqlx::query("INSERT INTO workspace_permission_thresholds(workspace_id,permission,minimum_rank) VALUES($1,'people.read',20),($1,'people.edit',20) ON CONFLICT(workspace_id,permission) DO UPDATE SET minimum_rank=EXCLUDED.minimum_rank").bind(ws).execute(&h.db).await.unwrap();
  let dept:Uuid=sqlx::query_scalar("INSERT INTO departments(workspace_id,name,slug) VALUES($1,'Gaming','gaming') RETURNING id").bind(ws).fetch_one(&h.db).await.unwrap();
  sqlx::query("INSERT INTO user_departments(workspace_id,user_id,department_id) VALUES($1,$2,$3)").bind(ws).bind(staff).bind(dept).execute(&h.db).await.unwrap();
  assert_eq!(h.request_in_workspace("PATCH",&format!("/departments/{dept}"),&hr,&ws.to_string(),json!({"lead_user_id":outsider})).await.0,StatusCode::BAD_REQUEST);
@@ -303,7 +322,7 @@ async fn volunteer_hours_and_qr_approvals_stay_with_their_workspace(db:PgPool){
  let level:Uuid=sqlx::query_scalar("INSERT INTO personnel_levels(workspace_id,slug,label,rank) VALUES($1,'staff','Staff',10) RETURNING id").bind(ws).fetch_one(&h.db).await.unwrap();
  let dept:Uuid=sqlx::query_scalar("INSERT INTO departments(workspace_id,name,slug) VALUES($1,'NYFF gaming','gaming') RETURNING id").bind(ws).fetch_one(&h.db).await.unwrap();
  sqlx::query("INSERT INTO workspace_memberships(workspace_id,user_id,role,volunteer_eligible,personnel_level_id) VALUES($1,$2,'hr',false,NULL),($1,$3,'member',true,NULL),($1,$4,'member',false,$5)").bind(ws).bind(actor).bind(volunteer_id).bind(staff_id).bind(level).execute(&h.db).await.unwrap();
- sqlx::query("INSERT INTO workspace_permission_thresholds(workspace_id,permission,minimum_rank) VALUES($1,'volunteer.time.approve',10)").bind(ws).execute(&h.db).await.unwrap();
+ sqlx::query("INSERT INTO workspace_permission_thresholds(workspace_id,permission,minimum_rank) VALUES($1,'volunteer.time.approve',10) ON CONFLICT(workspace_id,permission) DO UPDATE SET minimum_rank=EXCLUDED.minimum_rank").bind(ws).execute(&h.db).await.unwrap();
  let base=h.login().await;let volunteer=h.switch(&base,"volunteer").await;let base=h.login().await;let staff=h.switch(&base,"staff").await;
  let body=json!({"department_id":dept,"work_date":chrono::Utc::now().date_naive(),"minutes_worked":90,"work_description":"Helped in gaming"});
  assert_eq!(h.request_in_workspace("POST","/volunteer/entries",&staff,&ws.to_string(),body.clone()).await.0,StatusCode::BAD_REQUEST);
@@ -505,6 +524,7 @@ async fn people_directory_uses_membership_status_level_and_departments_in_each_w
  let other:Uuid=sqlx::query_scalar("INSERT INTO users(display_name,status) VALUES('NYFF Only','active') RETURNING id").fetch_one(&h.db).await.unwrap();
  sqlx::query("INSERT INTO workspace_memberships(workspace_id,user_id,role,status,personnel_level_id,primary_department_id) VALUES($1,$2,'hr','active',NULL,NULL),($1,$3,'member','inactive',$4,$5),($1,$6,'member','active',NULL,NULL)").bind(workspace).bind(hr_id).bind(shared).bind(level).bind(dept).bind(other).execute(&h.db).await.unwrap();
  sqlx::query("UPDATE workspace_memberships SET personnel_level_id=$3 WHERE workspace_id=$1 AND user_id=$2").bind(workspace).bind(hr_id).bind(level).execute(&h.db).await.unwrap();
+ sqlx::query("UPDATE workspace_permission_thresholds SET minimum_rank=20 WHERE workspace_id=$1 AND permission='people.read'").bind(workspace).execute(&h.db).await.unwrap();
  sqlx::query("INSERT INTO workspace_permission_thresholds(workspace_id,permission,minimum_rank) VALUES($1,'people.read_sensitive',20)").bind(workspace).execute(&h.db).await.unwrap();
  sqlx::query("INSERT INTO user_departments(workspace_id,user_id,department_id,is_primary) VALUES($1,$2,$3,true)").bind(workspace).bind(shared).bind(dept).execute(&h.db).await.unwrap();
  let (status,nyff)=h.request_in_workspace("GET","/users",&hr,&workspace.to_string(),Value::Null).await;
