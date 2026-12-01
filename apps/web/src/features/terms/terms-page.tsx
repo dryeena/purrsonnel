@@ -13,6 +13,7 @@ import {
   Panel,
 } from '../../components/ui';
 import { useData } from '../../hooks/use-data';
+import { useTableSort } from '../../hooks/use-table-sort';
 import { useAuth } from '../../lib/auth';
 import { date } from '../../lib/date';
 import { refresh } from '../../lib/events';
@@ -35,6 +36,7 @@ export function Terms(_: { path?: string }) {
   );
   const pending = mine?.filter((t) => !t.signed_at).length || 0;
   const current = mine?.filter((t) => (tab === 'signed' ? !!t.signed_at : !t.signed_at)) || [];
+  const sortedCompliance = useTableSort(compliance, (row, key) => row[key]);
   return (
     <>
       <PageHead
@@ -121,14 +123,14 @@ export function Terms(_: { path?: string }) {
             <table>
               <thead>
                 <tr>
-                  <th>PERSON</th>
-                  <th>POLICY</th>
-                  <th>VERSION</th>
-                  <th>ACKNOWLEDGMENT</th>
+                  {sortedCompliance.header('display_name', 'PERSON')}
+                  {sortedCompliance.header('title', 'POLICY')}
+                  {sortedCompliance.header('version_number', 'VERSION')}
+                  {sortedCompliance.header('signed_at', 'ACKNOWLEDGMENT')}
                 </tr>
               </thead>
               <tbody>
-                {compliance?.map((r) => (
+                {sortedCompliance.rows.map((r) => (
                   <tr key={r.id}>
                     <td>{r.display_name}</td>
                     <td>{r.title}</td>

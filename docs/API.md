@@ -17,26 +17,32 @@ List routes accept `page` (1-based) and `page_size` (1–100) where indicated. U
 
 Compatibility aliases exist at `/api/auth/me`, `/api/auth/dev/bootstrap`, `/api/auth/dev/switch`. myFWA start/callback routes are deliberately absent until implemented.
 
+## Phone alert administration
+
+`GET /push/admin-config` and `PUT /push/admin-config` are restricted to system administrators. The update accepts `{"subject":"mailto:operator@example.org"}` or an HTTPS operator contact URL. It is stored separately from the server's VAPID signing keys, which are never returned by the API. Phone delivery is available only when valid server-side keys and an operator contact are both configured. Browser push additionally requires a trusted HTTPS origin (or localhost for local browser testing).
+
 ## People and organization
 
 | Method/path | Request or query | Checks / response |
 | --- | --- | --- |
-| `GET /users` | `q,department,division,level,status,volunteer,year,skill,manager,pending_terms,page,page_size,sort,order` | Own profile plus `people.read` scoped records; sort whitelist `display_name,department,status,verified_years`; order `asc/desc` |
+| `GET /users` | `q,department,division,level,status,volunteer,year,skill,manager,pending_terms,page,page_size,sort,order` | Own profile plus `people.read` scoped records; sort by name, department, level, status, verified years, or a visible profile field; order `asc/desc` |
 | `GET /users/{id}` | — | Self or `people.read` scope; legal name/email only with `people.read_sensitive` |
 | `PATCH /users/{id}` | `{display_name?,status?,volunteer_eligible?,personnel_level_id?,department_ids?,primary_department_id?,manager_id?,clear_manager?}` | `people.edit` scope; memberships/rank/manager require global HR; rejects unknown fields; graph cycle check, audit |
 | `GET /users/{id}/directs` | — | Own directs or scoped person read |
 | `GET /users/{id}/service-years` | — | Self or scoped person read; explicit records |
 | `PUT /users/{id}/service-years/{year}` | `{verification_status:"verified"}` | Scoped `people.edit`; upsert; audit; also accepts `self_reported` |
 | `DELETE /users/{id}/service-years/{year}` | — | Scoped `people.edit`; audit |
+| `GET /users/{id}/export` | — | Workspace-scoped, sensitive-permission-gated export including employment history, volunteer records, applications and permitted interview evidence; audited |
 | `GET /skills` | — | Authenticated catalog |
 | `POST /skills` | `{name:"Guest support"}` | Global `people.edit`; audit |
 | `PUT /users/{id}/skills/{skill}` | `{}` | Scoped `people.edit`; idempotent assignment/audit |
 | `DELETE /users/{id}/skills/{skill}` | — | Scoped `people.edit`; audit |
-| `GET /organization/tree` | — | Authenticated department/division/level/position-level/event catalogs; scoped membership counts |
+| `GET /organization/tree` | — | Authenticated workspace department/division/level/event catalogs; scoped membership counts |
 | `POST /departments` | `{name,slug,division_id?,description?,lead_user_id?}` | Global `organization.manage`; audit |
 | `POST /divisions` | `{name,description?}` | Global `organization.manage`; audit |
-| `GET /profile-fields` | — | Global `settings.manage`; field definitions |
-| `POST /profile-fields` | `{key,label,type,choices?,visibility?,editable_by?,max_length?}` | Global `settings.manage`; controlled type/policies; defaults self visibility/HR editing; visibility `self/personnel/sensitive`, editor `self/hr` |
+| `GET /profile-fields` | — | Workspace `people.bulk_update` or `settings.manage`; field definitions |
+| `POST /profile-fields` | `{key,label,type,choices?,visibility?,editable_by?,max_length?,show_on_people_page?}` | Workspace `people.bulk_update` or `settings.manage`; controlled type and privacy policies |
+| `PATCH /profile-fields/{id}` | `{key?,label?,type?,choices?,visibility?,editable_by?,max_length?,show_on_people_page?}` | Updates a definition only when saved values remain valid; personnel visibility is required for People columns |
 | `GET /users/{id}/profile-fields` | — | Self/scoped person read plus visibility restrictions |
 | `PATCH /users/{id}/profile-fields` | `{values:{"definition-uuid":"value"}}` | Self for self-editable fields or scoped `people.edit`; server type/length validation; sensitive grant for other people’s sensitive fields; audit |
 | `POST /levels` | `{label,slug,rank}` | Global `settings.manage`; unique rank/slug; audit |
@@ -55,7 +61,7 @@ Department-filter membership is independent of primary membership. `verified_yea
 | `POST /terms` | `{title,audience,body_markdown,minimum_personnel_rank?,requires_volunteer?}` | Global `terms.manage`; draft v1; audience `all/volunteers/personnel` |
 | `POST /terms/{id}/versions` | `{body_markdown}` | Global `terms.manage`; new draft; no editing published evidence |
 | `POST /terms/{id}/publish` | `{version_id}` | Global `terms.manage`; locks term; supersedes old version atomically |
-| `POST /term-versions/{id}/sign` | `{typed_name,consent:true}` | Own authenticated user; current/applicable version only; immutable evidence; idempotent receipt |
+| `POST /term-versions/{id}/sign` | `{typed_name,consent:true,signature_svg,answers}` | Own authenticated user; signature drawing and form answers; current/applicable version only; immutable evidence; idempotent receipt |
 | `GET /terms/compliance` | — | Rows filtered by `terms.read_compliance` scope, up to 1,000; never returns another person’s signature text |
 
 ## Volunteer time
@@ -78,7 +84,7 @@ Navigation-only staff QR uses `${window.location.origin}/volunteer` with no toke
 | Method/path | Request | Checks / response |
 | --- | --- | --- |
 | `GET /positions` | `page,page_size` | Open postings or `positions.manage` scope; question snapshot, redacted application count |
-| `POST /positions` | `{title,department_id,position_level_id,is_leadership,description_markdown,hiring_owner_user_id,status,questions?}` | `positions.manage` scope; defaults merged into immutable form version; initial `draft/open`; owner needs finalization permission |
+| `POST /positions` | `{title,department_id,personnel_level_id?,is_leadership,description_markdown,hiring_owner_user_id,status,questions?}` | `positions.manage` scope; defaults merged into immutable form version; initial `draft/open`; owner needs finalization permission |
 | `PATCH /positions/{id}` | `{status}` | `positions.manage` scope; controlled lifecycle status |
 | `GET /default-questions` | — | Global `positions.manage`; default-question catalog |
 | `POST /default-questions` | `{key,label,type,required,sensitive}` | Global `settings.manage`; controlled schema; future postings only |
@@ -97,7 +103,7 @@ Navigation-only staff QR uses `${window.location.origin}/volunteer` with no toke
 | `POST /interviews/{id}/notes` | `{body,visibility:"author_only"|"interview_panel"|"hr"}` | Assigned panel or scoped manager; bounded text; audit excludes body |
 | `POST /applications/{id}/finalize` | `{decision:"approve"|"deny",reason,idempotency_key:"uuid"}` | Owner + scoped `interviews.finalize`, or global HR override; nonempty reason; transactional decision/membership/level/audit/notification |
 
-Controlled questions use `{key,label,type,required,options?,max_length?,sensitive?}`. Supported types: text, textarea, number, date, boolean, single_select, multi_select, url. Keys are unique identifiers. No arbitrary HTML, SQL, script, or dynamic expression is executed. `Other` requires a configured position-level mapping before approval. Existing pending identities remain pending; finalization never fabricates a login.
+Controlled questions use `{key,label,type,required,options?,max_length?,sensitive?}`. Supported types: text, textarea, number, date, boolean, single_select, multi_select, url. Keys are unique identifiers. No arbitrary HTML, SQL, script, or dynamic expression is executed. Approvals require a personnel level selected on the posting or during finalization; access follows its rank. Existing pending identities remain pending; finalization never fabricates a login.
 
 ## Lists, bulk changes, dashboard, audit
 
@@ -130,7 +136,6 @@ Allowed operations: `and/or` with `args`, `not` with `arg`, `eq/in/contains/rang
 | `GET /departments/{id}` | — | Authenticated department metadata; scope-redacted count |
 | `PATCH /departments/{id}` | `{name?,description?,lead_user_id?,clear_lead?,active?}` | `organization.manage` scope; audited; lead does not create manager relationships |
 | `PATCH /divisions/{id}` | Same as department | Global organization management; audited |
-| `GET /users/{id}/export` | — | Global sensitive access + scoped person read; audited administrator-assisted JSON record export |
 | `GET /positions/{id}` | — | Open or scoped position management; form snapshot |
 | `POST /positions/{id}/owner` | `{hiring_owner_user_id,reason}` | Scoped position management; new owner needs finalization capability; audit includes before/after authority |
 | `GET /volunteer/entries/{id}` | — | Own entry or scoped approver/admin |

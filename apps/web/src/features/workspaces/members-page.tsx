@@ -227,16 +227,18 @@ export function WorkspaceMembers(_: { path?: string }) {
     .slice()
     .sort((a, b) => String(a[sort]).localeCompare(String(b[sort])) * (descending ? -1 : 1));
   const header = (key: typeof sort, label: string) => (
-    <button
-      type="button"
-      class="table-sort"
-      onClick={() => {
-        setDescending(key === sort ? !descending : false);
-        setSort(key);
-      }}
-    >
-      {label} {sort === key ? (descending ? '↓' : '↑') : '↕'}
-    </button>
+    <th scope="col" aria-sort={sort === key ? (descending ? 'descending' : 'ascending') : 'none'}>
+      <button
+        type="button"
+        class="table-sort"
+        onClick={() => {
+          setDescending(key === sort ? !descending : false);
+          setSort(key);
+        }}
+      >
+        {label} <span aria-hidden="true">{sort === key ? (descending ? '↓' : '↑') : '↕'}</span>
+      </button>
+    </th>
   );
   return (
     <>
@@ -256,9 +258,9 @@ export function WorkspaceMembers(_: { path?: string }) {
         <table>
           <thead>
             <tr>
-              <th>{header('display_name', 'Person')}</th>
-              <th>{header('role', 'HR access')}</th>
-              <th>{header('status', 'Status')}</th>
+              {header('display_name', 'Person')}
+              {header('role', 'HR access')}
+              {header('status', 'Status')}
               <th>Actions</th>
             </tr>
           </thead>

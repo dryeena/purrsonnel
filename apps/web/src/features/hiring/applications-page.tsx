@@ -2,6 +2,7 @@ import { useState } from 'preact/hooks';
 
 import { Avatar, Empty, ErrorBox, Loading, PageHead, Panel, Status } from '../../components/ui';
 import { useData } from '../../hooks/use-data';
+import { useTableSort } from '../../hooks/use-table-sort';
 import { useAuth } from '../../lib/auth';
 import { date } from '../../lib/date';
 import { can } from '../../lib/permissions';
@@ -24,6 +25,7 @@ export function Applications(_: { path?: string }) {
       (!status || a.status === status) &&
       (!inProgress || ['submitted', 'screening', 'interviewing'].includes(a.status)),
   );
+  const sorted = useTableSort(rows, (row, key) => row[key]);
   return (
     <>
       <PageHead
@@ -57,7 +59,9 @@ export function Applications(_: { path?: string }) {
               </option>
             ))}
           </select>
-          <span class="result-count">{rows?.length || 0} applications</span>
+          <span class="result-count">
+            {rows?.length || 0} loaded applications · sorting applies to loaded results
+          </span>
           {inProgress && <span class="result-count">In progress</span>}
         </div>
         {error ? (
@@ -69,16 +73,16 @@ export function Applications(_: { path?: string }) {
             <table>
               <thead>
                 <tr>
-                  <th>APPLICANT</th>
-                  <th>POSITION</th>
-                  <th>DEPARTMENT</th>
-                  <th>STATUS</th>
-                  <th>SUBMITTED</th>
+                  {sorted.header('applicant_name', 'APPLICANT')}
+                  {sorted.header('position', 'POSITION')}
+                  {sorted.header('department', 'DEPARTMENT')}
+                  {sorted.header('status', 'STATUS')}
+                  {sorted.header('submitted_at', 'SUBMITTED')}
                   <th />
                 </tr>
               </thead>
               <tbody>
-                {rows.map((a) => (
+                {sorted.rows.map((a) => (
                   <tr key={a.id}>
                     <td>
                       <div class="person-cell">

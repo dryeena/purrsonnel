@@ -7,7 +7,7 @@ use crate::{
 };
 use axum::{extract::State, Json};
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
-use sea_orm::TransactionTrait;
+use sea_orm::{ConnectionTrait,DbBackend,Statement,TransactionTrait};
 use serde::Deserialize;
 use serde_json::{json, Value};
 use std::{sync::Arc, time::Duration};
@@ -17,7 +17,7 @@ use web_push::{ContentEncoding, SubscriptionInfo, VapidSignatureBuilder, WebPush
 pub struct PushService {
     public_key: String,
     private_key: String,
-    subject: String,
+    subject: std::sync::RwLock<Option<String>>,
     client: reqwest::Client,
 }
 impl PushService {
@@ -29,17 +29,21 @@ impl PushService {
             std::env::var("VAPID_PUBLIC_KEY").map_err(|_| "VAPID_PUBLIC_KEY is required")?;
         let private_key =
             std::env::var("VAPID_PRIVATE_KEY").map_err(|_| "VAPID_PRIVATE_KEY is required")?;
-        let subject = std::env::var("VAPID_SUBJECT").map_err(|_| "VAPID_SUBJECT is required")?;
-        Ok(Some(Self::configured(public_key, private_key, subject)?))
+        let subject = std::env::var("VAPID_SUBJECT").ok().filter(|value|!value.trim().is_empty());
+        Ok(Some(Self::configured_optional(public_key, private_key, subject)?))
     }
     pub fn configured(
         public_key: String,
         private_key: String,
         subject: String,
     ) -> std::result::Result<Arc<Self>, String> {
-        if !subject.starts_with("mailto:") && !subject.starts_with("https://") {
-            return Err("VAPID_SUBJECT must be an operator contact mailto: or HTTPS URL".into());
-        }
+        Self::configured_optional(public_key,private_key,Some(subject))
+    }
+    pub fn configured_without_contact(public_key:String,private_key:String)->std::result::Result<Arc<Self>,String>{
+        Self::configured_optional(public_key,private_key,None)
+    }
+    fn configured_optional(public_key:String,private_key:String,subject:Option<String>)->std::result::Result<Arc<Self>,String>{
+        if let Some(value)=subject.as_deref(){validate_subject(value)?;}
         let public = URL_SAFE_NO_PAD
             .decode(&public_key)
             .map_err(|_| "Invalid VAPID public key")?;
@@ -65,7 +69,7 @@ impl PushService {
         Ok(Arc::new(Self {
             public_key,
             private_key,
-            subject,
+            subject:std::sync::RwLock::new(subject),
             client,
         }))
     }
@@ -73,7 +77,8 @@ impl PushService {
         validate_endpoint(&info.endpoint).map_err(|_| ())?;
         let mut signature =
             VapidSignatureBuilder::from_base64(&self.private_key, info).map_err(|_| ())?;
-        signature.add_claim("sub", self.subject.as_str());
+        let subject=self.subject.read().map_err(|_| ())?.clone().ok_or(())?;
+        signature.add_claim("sub", subject.as_str());
         let mut builder = WebPushMessageBuilder::new(info);
         builder.set_vapid_signature(signature.build().map_err(|_| ())?);
         builder.set_payload(ContentEncoding::Aes128Gcm, payload);
@@ -98,6 +103,18 @@ impl PushService {
             .status()
             .as_u16())
     }
+    pub fn ready(&self)->bool {self.subject.read().map(|subject|subject.is_some()).unwrap_or(false)}
+    fn subject(&self)->Option<String>{self.subject.read().ok().and_then(|subject|subject.clone())}
+    fn set_subject(&self,subject:Option<String>)->std::result::Result<(),String>{
+        if let Some(value)=subject.as_deref(){validate_subject(value)?;}
+        *self.subject.write().map_err(|_|"Unable to update notification configuration")?=subject;Ok(())
+    }
+}
+
+fn validate_subject(subject:&str)->std::result::Result<(),String>{
+    let email=subject.strip_prefix("mailto:").is_some_and(|value|value.len()<=254 && !value.contains(char::is_whitespace) && value.split_once('@').is_some_and(|(local,domain)|!local.is_empty() && !domain.is_empty() && !domain.contains('@')));
+    let url=reqwest::Url::parse(subject).ok().is_some_and(|url|url.scheme()=="https" && url.host_str().is_some() && url.username().is_empty() && url.password().is_none());
+    if subject.len()>500 || !(email || url){return Err("Use a contact email (mailto:) or an HTTPS contact URL".into());}Ok(())
 }
 
 pub fn validate_endpoint(endpoint: &str) -> Result<()> {
@@ -149,15 +166,46 @@ pub fn validate_subscription(b: &Subscription) -> Result<()> {
 }
 pub async fn config(State(s): State<AppState>, _: WorkspacePrincipal) -> Json<Value> {
     Json(
-        json!({"enabled":s.push.is_some(),"public_key":s.push.as_ref().map(|p|p.public_key.as_str())}),
+        json!({"enabled":s.push_enabled(),"public_key":s.push.as_ref().filter(|p|p.ready()).map(|p|p.public_key.as_str())}),
     )
+}
+async fn require_system_admin(state:&AppState,actor:&WorkspacePrincipal)->Result<()> {
+    let row=state.db.query_one(Statement::from_sql_and_values(DbBackend::Postgres,"SELECT EXISTS(SELECT 1 FROM system_administrators WHERE user_id=$1)",vec![actor.id.into()])).await?.ok_or_else(ApiError::forbidden)?;
+    if !row.try_get_by_index::<bool>(0)? {return Err(ApiError::forbidden());} Ok(())
+}
+/// Read the non-secret global contact. Only system administrators may manage it.
+pub async fn admin_config(State(state):State<AppState>,actor:WorkspacePrincipal)->Result<Json<Value>>{
+    require_system_admin(&state,&actor).await?;
+    let saved=state.db.query_one(Statement::from_string(DbBackend::Postgres,"SELECT subject FROM push_operator_settings WHERE singleton".to_owned())).await?;
+    let subject:Option<String>=match saved {Some(row)=>Some(row.try_get_by_index(0)?),None=>state.push.as_ref().and_then(|service|service.subject())};
+    Ok(Json(json!({"subject":subject,"key_configured":state.push.is_some(),"enabled":state.push_enabled()})))
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct OperatorContact {subject:String}
+pub async fn set_admin_config(State(state):State<AppState>,actor:WorkspacePrincipal,Json(body):Json<OperatorContact>)->Result<Json<Value>>{
+    require_system_admin(&state,&actor).await?;
+    let subject=body.subject.trim().to_owned();validate_subject(&subject).map_err(ApiError::bad)?;
+    let tx=state.db.begin().await?;
+    tx.execute(Statement::from_sql_and_values(DbBackend::Postgres,"INSERT INTO push_operator_settings(singleton,subject,updated_by) VALUES(true,$1,$2) ON CONFLICT(singleton) DO UPDATE SET subject=EXCLUDED.subject,updated_by=EXCLUDED.updated_by,updated_at=now()",vec![subject.clone().into(),actor.id.into()])).await?;
+    super::audit_workspace(&tx,&actor,"push.contact_updated","push_settings",actor.id,json!({"updated":true})).await?;tx.commit().await?;
+    if let Some(service)=state.push.as_ref(){service.set_subject(Some(subject)).map_err(ApiError::bad)?;}
+    Ok(Json(json!({"ok":true,"enabled":state.push_enabled()})))
+}
+/// Load the administrator's contact before starting the delivery worker.
+pub async fn load_operator_contact(state:&AppState)->Result<()> {
+    if let Some(service)=state.push.as_ref(){
+        if let Some(row)=state.db.query_one(Statement::from_string(DbBackend::Postgres,"SELECT subject FROM push_operator_settings WHERE singleton".to_owned())).await?{
+            service.set_subject(Some(row.try_get_by_index(0)?)).map_err(ApiError::bad)?;
+        }
+    } Ok(())
 }
 pub async fn subscribe(
     State(s): State<AppState>,
     p: WorkspacePrincipal,
     Json(b): Json<Subscription>,
 ) -> Result<Json<Value>> {
-    if s.push.is_none() {
+    if !s.push_enabled() {
         return Err(ApiError(axum::http::StatusCode::SERVICE_UNAVAILABLE,"Phone alerts have not been configured on this server. Requests still appear in your inbox.".into()));
     }
     validate_subscription(&b)?;
@@ -215,7 +263,7 @@ pub async fn subscription_status(
         (p.id).to_owned(),
     )
     .await?;
-    Ok(Json(json!({"active":active&&s.push.is_some()})))
+    Ok(Json(json!({"active":active&&s.push_enabled()})))
 }
 pub async fn unsubscribe(
     State(s): State<AppState>,
@@ -263,6 +311,7 @@ async fn deliver_one(s: &AppState) -> Result<()> {
     let Some(service) = &s.push else {
         return Ok(());
     };
+    if !service.ready(){return Ok(());}
     let mut tx = s.db.begin().await?;
     let job: Option<Uuid> =
         crate::repositories::push::deliver_one_select_push_deliveries(&tx).await?;
@@ -314,7 +363,7 @@ async fn deliver_one(s: &AppState) -> Result<()> {
     tx.commit().await?;
     let payload: Value = row.try_get("", "payload_json")?;
     let notification: Uuid = row.try_get("", "notification_id")?;
-    let safe_payload=json!({"kind":row.try_get::<String>("", "notification_type")?,"url":format!("/requests?id={}",payload["request_id"].as_str().unwrap_or("")),"tag":format!("request-{notification}")}).to_string();
+    let safe_payload=notification_payload(&row.try_get::<String>("", "notification_type")?,&payload,row.try_get("", "workspace_id")?,notification).to_string();
     let info = SubscriptionInfo::new(
         row.try_get::<String>("", "endpoint")?,
         row.try_get::<String>("", "p256dh")?,
@@ -346,4 +395,11 @@ async fn deliver_one(s: &AppState) -> Result<()> {
     }
     tx.commit().await?;
     Ok(())
+}
+
+/// Keep lock-screen text generic and route taps back to the owning workspace.
+pub fn notification_payload(kind:&str, payload:&Value, workspace:Uuid, notification:Uuid)->Value {
+    let request=payload["request_id"].as_str().and_then(|value|Uuid::parse_str(value).ok());
+    let url=match request {Some(id)=>format!("/requests?id={id}&workspace={workspace}"),None=>format!("/requests?workspace={workspace}")};
+    json!({"kind":kind,"url":url,"tag":format!("request-{notification}")})
 }

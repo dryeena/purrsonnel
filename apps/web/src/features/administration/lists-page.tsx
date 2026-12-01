@@ -14,6 +14,7 @@ import {
   Status,
 } from '../../components/ui';
 import { useData } from '../../hooks/use-data';
+import { useTableSort } from '../../hooks/use-table-sort';
 import { useAuth } from '../../lib/auth';
 import { date } from '../../lib/date';
 import { refresh } from '../../lib/events';
@@ -37,6 +38,16 @@ export function Lists(_: { path?: string }) {
   const [chosen, setChosen] = useState<Row | null>(null);
   const [preview, setPreview] = useState<Row | null>(null);
   const [outcome, setOutcome] = useState<Row | null>(null);
+  const sortedJobs = useTableSort(jobs, (row, key) =>
+    key === 'operation' ? `${row.operation_json.field} ${row.operation_json.value}` : row[key],
+  );
+  const sortedTargets = useTableSort<Row>(preview?.targets, (row, key) =>
+    key === 'after'
+      ? String(preview?.operation.value ?? '')
+      : key === 'before'
+        ? String(row.before ?? '')
+        : row[key],
+  );
   return (
     <>
       <PageHead
@@ -103,21 +114,24 @@ export function Lists(_: { path?: string }) {
           </Empty>
         </Panel>
       )}
-      <Panel title="Bulk change history" description="Reviewed snapshots and per-person outcomes.">
+      <Panel
+        title="Bulk change history"
+        description="The latest 50 jobs; sorting applies to these jobs."
+      >
         {jobs?.length ? (
           <div class="table-wrap">
             <table>
               <thead>
                 <tr>
-                  <th>CREATED</th>
-                  <th>OPERATION</th>
-                  <th>PEOPLE</th>
-                  <th>STATUS</th>
+                  {sortedJobs.header('created_at', 'CREATED')}
+                  {sortedJobs.header('operation', 'OPERATION')}
+                  {sortedJobs.header('preview_count', 'PEOPLE')}
+                  {sortedJobs.header('status', 'STATUS')}
                   <th />
                 </tr>
               </thead>
               <tbody>
-                {jobs.map((j) => (
+                {sortedJobs.rows.map((j) => (
                   <tr key={j.id}>
                     <td>{date(j.created_at, true)}</td>
                     <td>
@@ -266,13 +280,13 @@ export function Lists(_: { path?: string }) {
             <table>
               <thead>
                 <tr>
-                  <th>PERSON</th>
-                  <th>BEFORE</th>
-                  <th>AFTER</th>
+                  {sortedTargets.header('display_name', 'PERSON')}
+                  {sortedTargets.header('before', 'BEFORE')}
+                  {sortedTargets.header('after', 'AFTER')}
                 </tr>
               </thead>
               <tbody>
-                {preview.targets.map((t: Row) => (
+                {sortedTargets.rows.map((t: Row) => (
                   <tr key={t.id}>
                     <td>{t.display_name}</td>
                     <td>{String(t.before)}</td>

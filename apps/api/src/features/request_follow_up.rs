@@ -306,7 +306,7 @@ pub async fn remind_now(
     }
     let count = remind(
         &mut tx,
-        s.push.is_some(),
+        s.push_enabled(),
         id,
         &status,
         row.try_get("", "assigned_to_user_id")?,
@@ -374,7 +374,7 @@ pub async fn process_due(s: &AppState) -> Result<()> {
             {
                 let count = remind(
                     &mut tx,
-                    s.push.is_some(),
+                    s.push_enabled(),
                     id,
                     &status,
                     row.try_get("", "assigned_to_user_id")?,
@@ -441,7 +441,7 @@ pub async fn process_due(s: &AppState) -> Result<()> {
                 .await?;
                 notify(
                     &mut tx,
-                    s.push.is_some(),
+                    s.push_enabled(),
                     user,
                     id,
                     "request_escalated",
@@ -450,7 +450,7 @@ pub async fn process_due(s: &AppState) -> Result<()> {
                 .await?;
                 notify(
                     &mut tx,
-                    s.push.is_some(),
+                    s.push_enabled(),
                     sender,
                     id,
                     "request_update",

@@ -19,8 +19,9 @@ export async function enablePush(publicKey: string) {
   if (permission !== 'granted')
     throw new Error('Phone alerts were not enabled. You can continue using your inbox.');
   const registration = await registerWorker();
+  const existing = await registration.pushManager.getSubscription();
   const subscription =
-    (await registration.pushManager.getSubscription()) ||
+    existing ||
     (await registration.pushManager.subscribe({
       userVisibleOnly: true,
       applicationServerKey: vapidBytes(publicKey),
@@ -29,7 +30,9 @@ export async function enablePush(publicKey: string) {
   try {
     await api('/push/subscriptions', 'POST', { endpoint: json.endpoint, keys: json.keys });
   } catch (error) {
-    await subscription.unsubscribe();
+    // A rejected server registration must not disable a subscription that
+    // already belonged to another signed-in person on this device.
+    if (!existing) await subscription.unsubscribe();
     throw error;
   }
   return subscription;

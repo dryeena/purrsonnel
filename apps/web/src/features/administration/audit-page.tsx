@@ -2,6 +2,7 @@ import { useState } from 'preact/hooks';
 
 import { Badge, Empty, ErrorBox, Loading, PageHead, Panel } from '../../components/ui';
 import { useData } from '../../hooks/use-data';
+import { useTableSort } from '../../hooks/use-table-sort';
 import { date } from '../../lib/date';
 import { humanize } from '../../lib/text';
 import type { Row } from '../../types/api';
@@ -9,6 +10,9 @@ import type { Row } from '../../types/api';
 export function Audit(_: { path?: string }) {
   const [page, setPage] = useState(1);
   const { data, error, loading } = useData<Row[]>(`/audit-events?page=${page}&page_size=25`);
+  const sorted = useTableSort(data, (row, key) =>
+    key === 'after_json' ? JSON.stringify(row.after_json ?? '') : row[key],
+  );
   return (
     <>
       <PageHead
@@ -26,15 +30,15 @@ export function Audit(_: { path?: string }) {
             <table>
               <thead>
                 <tr>
-                  <th>WHEN</th>
-                  <th>ACTOR</th>
-                  <th>ACTION</th>
-                  <th>RECORD</th>
-                  <th>CHANGES</th>
+                  {sorted.header('created_at', 'WHEN')}
+                  {sorted.header('actor_name', 'ACTOR')}
+                  {sorted.header('action', 'ACTION')}
+                  {sorted.header('resource_type', 'RECORD')}
+                  {sorted.header('after_json', 'CHANGES')}
                 </tr>
               </thead>
               <tbody>
-                {data.map((e) => (
+                {sorted.rows.map((e) => (
                   <tr key={e.id}>
                     <td class="nowrap">{date(e.created_at, true)}</td>
                     <td>{e.actor_name || 'System'}</td>
@@ -59,7 +63,7 @@ export function Audit(_: { path?: string }) {
           <Empty title="No events on this page" />
         )}
         <div class="pagination">
-          <span>Page {page} · read only history</span>
+          <span>Page {page} · sorting applies to this page</span>
           <div>
             <button
               type="button"

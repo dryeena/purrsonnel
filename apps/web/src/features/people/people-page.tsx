@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'preact/hooks';
 
 import {
+  Action,
   Avatar,
   Badge,
   Empty,
@@ -74,9 +75,15 @@ export function People(incoming: { path?: string; q?: string; person?: string; s
     setPage(1);
   };
   const sortLabel = (key: string, label: string) => (
-    <button type="button" class="table-sort" onClick={() => chooseSort(key)}>
-      {label} {sort === key ? (order === 'asc' ? '↑' : '↓') : '↕'}
-    </button>
+    <th
+      key={key}
+      scope="col"
+      aria-sort={sort === key ? (order === 'asc' ? 'ascending' : 'descending') : 'none'}
+    >
+      <button type="button" class="table-sort" onClick={() => chooseSort(key)}>
+        {label} <span aria-hidden="true">{sort === key ? (order === 'asc' ? '↑' : '↓') : '↕'}</span>
+      </button>
+    </th>
   );
   const filter = {
     op: 'and',
@@ -179,19 +186,29 @@ export function People(incoming: { path?: string; q?: string; person?: string; s
         {selected.length > 0 && (
           <div class="selection-bar">
             <strong>{selected.length} selected</strong>
-            <button
-              type="button"
-              class="text-link"
-              onClick={() =>
-                downloadCsv(
-                  'purrsonnel-selected.csv',
-                  data?.items.filter((r: Row) => selected.includes(r.id)) || [],
-                  ['display_name', 'myfwa_id', 'department', 'status'],
-                )
-              }
+            <Action
+              className="text-link"
+              action={async () => {
+                // Re-fetch each selection in the current workspace: selections may
+                // span pages, and access can change after a page was displayed.
+                const people: Row[] = [];
+                for (let offset = 0; offset < selected.length; offset += 10) {
+                  people.push(
+                    ...(await Promise.all(
+                      selected.slice(offset, offset + 10).map((id) => api<Row>(`/users/${id}`)),
+                    )),
+                  );
+                }
+                downloadCsv('purrsonnel-selected.csv', people, [
+                  'display_name',
+                  'myfwa_id',
+                  'department',
+                  'status',
+                ]);
+              }}
             >
               Export selected
-            </button>
+            </Action>
             <button type="button" class="text-link" onClick={() => setSelected([])}>
               Clear
             </button>
@@ -227,14 +244,12 @@ export function People(incoming: { path?: string; q?: string; person?: string; s
                       }
                     />
                   </th>
-                  <th>{sortLabel('display_name', 'PERSON')}</th>
-                  <th>{sortLabel('department', 'DEPARTMENTS')}</th>
-                  <th>{sortLabel('level', 'LEVEL')}</th>
-                  <th>{sortLabel('verified_years', 'SERVICE')}</th>
-                  <th>{sortLabel('status', 'STATUS')}</th>
-                  {peopleFields?.map((field) => (
-                    <th key={field.id}>{sortLabel(`profile:${field.id}`, field.label)}</th>
-                  ))}
+                  {sortLabel('display_name', 'PERSON')}
+                  {sortLabel('department', 'DEPARTMENTS')}
+                  {sortLabel('level', 'LEVEL')}
+                  {sortLabel('verified_years', 'SERVICE')}
+                  {sortLabel('status', 'STATUS')}
+                  {peopleFields?.map((field) => sortLabel(`profile:${field.id}`, field.label))}
                   <th />
                 </tr>
               </thead>

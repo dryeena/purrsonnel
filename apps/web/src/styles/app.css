@@ -1089,6 +1089,9 @@ main {
 .table-wrap {
   overflow: auto;
 }
+.table-note {
+  margin: 16px 22px;
+}
 .table-wrap .people-table {
   min-width: 850px;
 }

@@ -1,4 +1,5 @@
 use purrsonnel_api::{config::Config,features::lists::{validate_filter,matches,validate_operation},validation,auth::{hash,token},features::volunteers::{Entry,duration}};
+#[test]fn phone_alert_link_preserves_workspace_and_does_not_expose_request_text(){let workspace=uuid::Uuid::new_v4();let request=uuid::Uuid::new_v4();let notification=uuid::Uuid::new_v4();let payload=purrsonnel_api::features::push::notification_payload("service_request",&serde_json::json!({"request_id":request,"body":"private"}),workspace,notification);assert_eq!(payload["url"],format!("/requests?id={request}&workspace={workspace}"));assert!(!payload.to_string().contains("private"));let malformed=purrsonnel_api::features::push::notification_payload("service_request",&serde_json::json!({"request_id":"x&workspace=other"}),workspace,notification);assert_eq!(malformed["url"],format!("/requests?workspace={workspace}"));}
 use serde_json::json;
 use chrono::{TimeZone,Utc};
 use uuid::Uuid;

@@ -22,6 +22,7 @@ async fn main()->Result<(),Box<dyn std::error::Error>>{
  let listener=tokio::net::TcpListener::bind(&config.bind).await?;
  tracing::info!(bind=%config.bind,version=env!("CARGO_PKG_VERSION"),"Purrsonnel API ready");
  let mut state=AppState::new(db,config);state.push=push;
+ purrsonnel_api::features::push::load_operator_contact(&state).await.map_err(|_|"Unable to load the phone alert operator contact")?;
  let push_worker=tokio::spawn(purrsonnel_api::features::push::run(state.clone()));
  let follow_ups=tokio::spawn(purrsonnel_api::features::request_follow_up::run(state.clone()));
  axum::serve(listener,app::router(state.clone())).with_graceful_shutdown(shutdown()).await?;

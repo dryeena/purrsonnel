@@ -13,6 +13,19 @@ pub fn enrich(document: &mut Value) {
     let boolean=json!({"type":"boolean"});
     let object=json!({"type":"object","additionalProperties":true});
     let contracts = [
+        ("/api/v1/push/admin-config","put",json!({"type":"object","required":["subject"],"properties":{"subject":{"type":"string","description":"Operator contact as mailto: address or HTTPS URL","maxLength":500}},"additionalProperties":false})),
+        ("/api/v1/push/subscriptions","post",json!({"type":"object","required":["endpoint","keys"],"properties":{"endpoint":{"type":"string","format":"uri"},"keys":{"type":"object","required":["p256dh","auth"],"properties":{"p256dh":text,"auth":text},"additionalProperties":false}},"additionalProperties":false})),
+        ("/api/v1/push/subscriptions","delete",json!({"type":"object","required":["endpoint"],"properties":{"endpoint":{"type":"string","format":"uri"}},"additionalProperties":false})),
+        ("/api/v1/push/subscriptions/status","post",json!({"type":"object","required":["endpoint"],"properties":{"endpoint":{"type":"string","format":"uri"}},"additionalProperties":false})),
+        ("/api/v1/notification-preferences","put",json!({"type":"object","required":["request_alerts","quiet_enabled","timezone","quiet_start","quiet_end"],"properties":{"request_alerts":{"type":"string","enum":["all","urgent","off"]},"quiet_enabled":boolean,"timezone":text,"quiet_start":{"type":"integer","minimum":0,"maximum":1439},"quiet_end":{"type":"integer","minimum":0,"maximum":1439}},"additionalProperties":false})),
+        ("/api/v1/users/{id}/service-years/{year}","put",json!({"type":"object","required":["verification_status"],"properties":{"verification_status":{"type":"string","enum":["verified","self_reported"]}},"additionalProperties":false})),
+        ("/api/v1/departments/{id}/members/{user}","patch",json!({"type":"object","required":["membership_status"],"properties":{"membership_status":{"type":"string","enum":["active","inactive"]}},"additionalProperties":false})),
+        ("/api/v1/volunteer/entries/{id}/reopen","post",json!({"type":"object","required":["reason"],"properties":{"reason":text},"additionalProperties":false})),
+        ("/api/v1/interviews/{id}/interviewers","post",json!({"type":"object","required":["interviewer_user_id"],"properties":{"interviewer_user_id":uuid},"additionalProperties":false})),
+        ("/api/v1/positions/{id}/owner","post",json!({"type":"object","required":["hiring_owner_user_id","reason"],"properties":{"hiring_owner_user_id":uuid,"reason":text},"additionalProperties":false})),
+        ("/api/v1/form-templates","post",json!({"type":"object","required":["name","schema"],"properties":{"name":text,"department_id":optional_uuid,"schema":{"type":"array","items":object}},"additionalProperties":false})),
+        ("/api/v1/form-templates/{id}/versions","post",json!({"type":"object","required":["schema"],"properties":{"schema":{"type":"array","items":object}},"additionalProperties":false})),
+        ("/api/v1/saved-lists/{id}","patch",json!({"type":"object","required":["name","filter_ast_json","shared_scope"],"properties":{"name":text,"filter_ast_json":object,"shared_scope":{"type":"string","enum":["private","hr"]}},"additionalProperties":false})),
         ("/api/v1/users/{id}","patch",json!({"type":"object","properties":{"display_name":text,"status":{"type":"string","enum":["active","inactive","former"]},"volunteer_eligible":boolean,"personnel_level_id":uuid,"department_ids":{"type":"array","items":uuid},"primary_department_id":uuid,"manager_id":uuid,"clear_manager":boolean},"additionalProperties":false})),
         ("/api/v1/users/{id}/profile-fields","patch",json!({"type":"object","required":["values"],"properties":{"values":{"type":"object","description":"Map profile field UUIDs to values matching their definitions.","additionalProperties":true}},"additionalProperties":false})),
         ("/api/v1/departments","post",json!({"type":"object","required":["name","slug"],"properties":{"name":text,"slug":text,"division_id":uuid,"description":text,"lead_user_id":uuid},"additionalProperties":false})),
@@ -82,6 +95,10 @@ pub fn enrich(document: &mut Value) {
         ("/api/v1/volunteer/entries/{id}/approval-qr","post"),
         ("/api/v1/notifications/{id}/read","post"),
         ("/api/v1/requests/{id}/remind","post"),
+        ("/api/v1/auth/logout","post"),
+        ("/api/v1/users/{id}/service-years/{year}","delete"),
+        ("/api/v1/permission-grants/{id}","delete"),
+        ("/api/v1/saved-lists/{id}","delete"),
     ] {
         if let Some(operation)=document["paths"][path][method].as_object_mut() { operation.remove("requestBody"); }
     }

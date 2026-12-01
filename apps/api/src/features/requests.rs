@@ -142,7 +142,7 @@ pub async fn create(
         .await?;
         let (pending, skipped) = super::request_follow_up::notify(
             &mut tx,
-            s.push.is_some(),
+            s.push_enabled(),
             *user,
             id,
             "service_request",
@@ -163,7 +163,7 @@ pub async fn create(
     .await?;
     tx.commit().await?;
     Ok(Json(
-        json!({"id":id,"recipient_count":recipients.len(),"push_queued":queued,"push_suppressed":suppressed,"push_enabled":s.push.is_some()}),
+        json!({"id":id,"recipient_count":recipients.len(),"push_queued":queued,"push_suppressed":suppressed,"push_enabled":s.push_enabled()}),
     ))
 }
 
@@ -297,7 +297,7 @@ pub async fn respond(
     for user in observers {
         super::request_follow_up::notify(
             &mut tx,
-            s.push.is_some(),
+            s.push_enabled(),
             user,
             id,
             "request_update",

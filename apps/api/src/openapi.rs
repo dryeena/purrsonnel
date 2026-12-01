@@ -16,13 +16,17 @@ pub async fn document()->Json<serde_json::Value>{
  document["components"]["securitySchemes"]=serde_json::json!({"session":{"type":"apiKey","in":"cookie","name":"purrsonnel_session"},"csrf":{"type":"apiKey","in":"header","name":"X-CSRF-Token"}});
  let endpoints=[
   ("/api/v1/auth/me","get","Current session"),("/api/v1/workspaces","get","Accessible workspaces"),("/api/v1/workspaces","post","Create a workspace"),("/api/v1/dashboard","get","Dashboard"),
+  ("/api/v1/auth/logout","post","End the current session"),
+  ("/api/v1/push/config","get","Phone alert configuration"),("/api/v1/push/subscriptions","post","Enable phone alerts"),("/api/v1/push/subscriptions","delete","Disable phone alerts"),("/api/v1/push/subscriptions/status","post","Check this device's subscription"),
+  ("/api/v1/push/admin-config","get","Get operator contact"),("/api/v1/push/admin-config","put","Set operator contact"),
+  ("/api/v1/notification-preferences","get","Get notification preferences"),("/api/v1/notification-preferences","put","Update notification preferences"),
   ("/api/v1/workspaces/{workspace}/policies/copy","post","Copy a policy as a draft"),("/api/v1/workspaces/{workspace}/schedules/copy","post","Copy a schedule"),
   ("/api/v1/workspaces/{workspace}/people/share","post","Share an existing person"),("/api/v1/workspaces/{workspace}/members/{user}/role","put","Set a workspace role"),
   ("/api/v1/workspaces/{workspace}/people","post","Create a pending person"),
   ("/api/v1/workspaces/{workspace}/members","get","List workspace members"),("/api/v1/workspaces/{workspace}/members/{user}","put","Update workspace membership"),("/api/v1/workspaces/{workspace}/members/{user}/departments","put","Set workspace departments"),
   ("/api/v1/workspaces/{workspace}/events","get","List workspace events for HR"),
-  ("/api/v1/users","get","Search people"),("/api/v1/users/{id}","get","Person details"),("/api/v1/users/{id}","patch","Edit person"),
-  ("/api/v1/organization/tree","get","Organization catalog"),("/api/v1/events","get","Event editions"),("/api/v1/events","post","Create event"),
+  ("/api/v1/users","get","Search people"),("/api/v1/users","post","Create a pending person in the original workspace"),("/api/v1/users/{id}","get","Person details"),("/api/v1/users/{id}","patch","Edit person"),
+  ("/api/v1/organization/tree","get","Organization catalog"),("/api/v1/events","get","Event editions"),("/api/v1/events","post","Create event"),("/api/v1/events/{id}","patch","Edit event"),
   ("/api/v1/schedules","get","List shifts"),("/api/v1/schedules","post","Create shift"),("/api/v1/schedules/staff","get","Find staff for assignment"),("/api/v1/schedules/{id}/claim","post","Claim opening"),("/api/v1/schedules/{id}/assignments","post","Assign staff"),
   ("/api/v1/requests","get","List requests"),("/api/v1/requests","post","Send request"),("/api/v1/requests/{id}","get","Request details"),
   ("/api/v1/positions","get","List positions"),("/api/v1/applications","get","List applications"),("/api/v1/interviews","get","List interviews"),
@@ -38,21 +42,28 @@ pub async fn document()->Json<serde_json::Value>{
   ("/api/v1/skills","get","Workspace skill catalog"),("/api/v1/skills","post","Create a skill"),("/api/v1/users/{id}/skills/{skill}","put","Assign a skill"),("/api/v1/users/{id}/skills/{skill}","delete","Remove a skill"),
   ("/api/v1/default-questions","get","Default application questions"),("/api/v1/default-questions","post","Create a default question"),("/api/v1/default-questions/{id}","patch","Edit a default question"),
   ("/api/v1/users/{id}/service-years","get","Service years"),("/api/v1/users/{id}/export","get","Export person record"),
+  ("/api/v1/users/{id}/service-years/{year}","put","Record a service year"),("/api/v1/users/{id}/service-years/{year}","delete","Remove a service year"),
+  ("/api/v1/departments/{id}/members","get","Department members"),("/api/v1/departments/{id}/members/{user}","patch","Update team activity"),
   ("/api/v1/levels","get","Personnel levels"),("/api/v1/levels","post","Create personnel level"),("/api/v1/levels/{id}","patch","Edit personnel level"),("/api/v1/position-levels/{id}","patch","Map position level"),
   ("/api/v1/permission-grants","get","List permission grants"),("/api/v1/permission-grants","post","Grant permission"),("/api/v1/permission-grants/{id}","delete","Revoke permission"),
   ("/api/v1/terms","get","List policies"),("/api/v1/terms","post","Create policy"),("/api/v1/terms/compliance","get","Policy compliance"),("/api/v1/terms/{id}/versions","post","Create policy version"),("/api/v1/terms/{id}/publish","post","Publish policy"),("/api/v1/term-versions/{id}/sign","post","Sign policy"),
+  ("/api/v1/form-templates","get","List application form templates"),("/api/v1/form-templates","post","Create application form template"),("/api/v1/form-templates/{id}/versions","post","Create form template version"),
   ("/api/v1/volunteer/entries","post","Create volunteer entry"),("/api/v1/volunteer/entries/{id}","get","Volunteer entry"),("/api/v1/volunteer/entries/{id}","patch","Edit volunteer entry"),("/api/v1/volunteer/entries/{id}/submit","post","Submit volunteer entry"),("/api/v1/volunteer/entries/{id}/withdraw","post","Withdraw volunteer entry"),("/api/v1/volunteer/entries/{id}/approval-qr","post","Create approval code"),
   ("/api/v1/volunteer/approval-preview","get","Preview volunteer approval"),("/api/v1/volunteer/approval-decisions","post","Decide volunteer approval"),("/api/v1/volunteer/manual-decisions","post","Manual volunteer approval"),
+  ("/api/v1/volunteer/entries/{id}/reopen","post","Reopen a reviewed volunteer entry"),
   ("/api/v1/positions","post","Create position"),("/api/v1/positions/{id}","get","Position details"),("/api/v1/positions/{id}","patch","Edit position"),
   ("/api/v1/applications","post","Apply for position"),("/api/v1/applications/{id}","get","Application details"),("/api/v1/applications/{id}","patch","Edit application"),("/api/v1/applications/{id}/submit","post","Submit application"),("/api/v1/applications/{id}/finalize","post","Finalize application"),
   ("/api/v1/interviews","post","Schedule interview"),("/api/v1/interviews/{id}","get","Interview details"),("/api/v1/interviews/{id}","patch","Edit interview"),("/api/v1/interviews/{id}/my-decision","put","Record recommendation"),("/api/v1/interviews/{id}/notes","get","Interview notes"),("/api/v1/interviews/{id}/notes","post","Add interview note"),
+  ("/api/v1/interviews/{id}/interviewers","post","Add an interviewer"),("/api/v1/positions/{id}/owner","post","Change the hiring owner"),
   ("/api/v1/saved-lists","get","List saved filters"),("/api/v1/saved-lists","post","Create saved filter"),("/api/v1/saved-lists/{id}","get","Saved filter"),("/api/v1/saved-lists/{id}/run","post","Run saved filter"),
+  ("/api/v1/saved-lists/{id}","patch","Edit saved list"),("/api/v1/saved-lists/{id}","delete","Delete saved list"),("/api/v1/bulk-changes/{id}","get","Bulk change details"),
   ("/api/v1/bulk-changes","get","Bulk action history"),("/api/v1/bulk-changes/preview","post","Preview bulk action"),("/api/v1/bulk-changes/execute","post","Execute bulk action"),("/api/v1/audit-events","get","Audit history"),
  ];
  for (path,method,summary) in endpoints {
   let mut operation=serde_json::json!({"summary":summary,"security":[{"session":[]}],"responses":{"200":{"description":"Successful response"},"400":{"description":"Invalid request"},"401":{"description":"Authentication required"},"403":{"description":"Permission denied"}}});
   let parameters:Vec<_>=["id","workspace","user","skill"].into_iter().filter(|name|path.contains(&format!("{{{name}}}"))).map(|name|serde_json::json!({"name":name,"in":"path","required":true,"schema":{"type":"string","format":"uuid"}})).collect();
   if !parameters.is_empty(){operation["parameters"]=serde_json::json!(parameters);}
+  if path.contains("{year}") { if !operation["parameters"].is_array(){operation["parameters"]=serde_json::json!([]);} operation["parameters"].as_array_mut().unwrap().push(serde_json::json!({"name":"year","in":"path","required":true,"schema":{"type":"integer","minimum":1990,"maximum":2200}})); }
   if method!="get"{operation["security"]=serde_json::json!([{"session":[],"csrf":[]}]);operation["requestBody"]=serde_json::json!({"required":true,"content":{"application/json":{"schema":{"type":"object","additionalProperties":true}}}});}
   document["paths"][path][method]=operation;
  }

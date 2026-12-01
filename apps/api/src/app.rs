@@ -17,6 +17,7 @@ pub fn router(s:AppState)->Router {
  .route("/dashboard",get(dashboard::dashboard))
  .route("/requests",get(requests::list).post(requests::create)).route("/requests/recipients",get(requests::recipients)).route("/requests/{id}",get(requests::get)).route("/requests/{id}/respond",post(requests::respond))
  .route("/push/config",get(push::config)).route("/push/subscriptions",post(push::subscribe).delete(push::unsubscribe))
+ .route("/push/admin-config",get(push::admin_config).put(push::set_admin_config))
  .route("/push/subscriptions/status",post(push::subscription_status))
  .route("/notification-preferences",get(alert_preferences::get).put(alert_preferences::put))
  .route("/requests/{id}/follow-up",get(request_follow_up::details).put(request_follow_up::schedule))

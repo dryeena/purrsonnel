@@ -11,6 +11,7 @@ import type { Row } from '../../types/api';
 import { LevelManager, PermissionManager } from '../configuration';
 import { ProfileFieldManager } from '../people';
 
+import { PushSettings } from './push-settings';
 import { SettingsEditDialog } from './settings-edit-dialog';
 
 export function Settings(_: { path?: string }) {
@@ -180,6 +181,7 @@ export function Settings(_: { path?: string }) {
         />
       )}
       <div class="settings-grid settings-extra">
+        {me.user.is_system_admin && <PushSettings />}
         <LevelManager />
         <PermissionManager />
       </div>

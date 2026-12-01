@@ -13,6 +13,7 @@ import {
   Status,
 } from '../../components/ui';
 import { useData } from '../../hooks/use-data';
+import { useTableSort } from '../../hooks/use-table-sort';
 import { useAuth } from '../../lib/auth';
 import { date } from '../../lib/date';
 import { refresh } from '../../lib/events';
@@ -58,6 +59,10 @@ export function Volunteers(_: { path?: string }) {
       group.entries.push(entry);
       return groups;
     }, {}),
+  );
+  const sortedEntries = useTableSort(eventRows, (row, key) => row[key]);
+  const sortedReport = useTableSort(reportGroups, (row, key) =>
+    key === 'assignments' ? row.entries.length : key === 'event' ? eventId : row[key],
   );
   const minutes =
     entries
@@ -138,6 +143,11 @@ export function Volunteers(_: { path?: string }) {
         </label>
       </div>
       <Panel>
+        {tab !== 'report' && (
+          <p class="small-note table-note">
+            The latest 100 entries are shown; sorting applies to these entries.
+          </p>
+        )}
         {error ? (
           <ErrorBox message={error} />
         ) : loading ? (
@@ -148,14 +158,14 @@ export function Volunteers(_: { path?: string }) {
               <table>
                 <thead>
                   <tr>
-                    <th>VOLUNTEER</th>
-                    <th>DEPARTMENT</th>
-                    <th>EVENT</th>
-                    <th>APPROVED HOURS</th>
+                    {sortedReport.header('display_name', 'VOLUNTEER')}
+                    {sortedReport.header('assignments', 'ASSIGNMENTS')}
+                    {sortedReport.header('event', 'EVENT')}
+                    {sortedReport.header('minutes', 'APPROVED HOURS')}
                   </tr>
                 </thead>
                 <tbody>
-                  {reportGroups.map((r) => (
+                  {sortedReport.rows.map((r) => (
                     <tr key={r.user_id}>
                       <td>
                         <strong>{r.display_name}</strong>
@@ -193,16 +203,16 @@ export function Volunteers(_: { path?: string }) {
             <table>
               <thead>
                 <tr>
-                  <th>VOLUNTEER & ACTIVITY</th>
-                  <th>DATE</th>
-                  <th>DEPARTMENT</th>
-                  <th>TIME</th>
-                  <th>STATUS</th>
+                  {sortedEntries.header('volunteer_name', 'VOLUNTEER & ACTIVITY')}
+                  {sortedEntries.header('work_date', 'DATE')}
+                  {sortedEntries.header('department', 'DEPARTMENT')}
+                  {sortedEntries.header('minutes_worked', 'TIME')}
+                  {sortedEntries.header('status', 'STATUS')}
                   <th>ACTIONS</th>
                 </tr>
               </thead>
               <tbody>
-                {eventRows.map((e) => (
+                {sortedEntries.rows.map((e) => (
                   <tr key={e.id}>
                     <td>
                       <strong>{e.volunteer_name}</strong>

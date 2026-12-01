@@ -2,6 +2,7 @@ import { useState } from 'preact/hooks';
 
 import { Form, Modal } from '../../components/ui';
 import { useData } from '../../hooks/use-data';
+import { useTableSort } from '../../hooks/use-table-sort';
 import { refresh } from '../../lib/events';
 import { api } from '../../services/api-client';
 import type { Row } from '../../types/api';
@@ -35,6 +36,13 @@ export function BulkEdit({ ids, onClose }: { ids: string[]; onClose: (applied: b
     }
     return String(value ?? '—');
   };
+  const sortedTargets = useTableSort<Row>(preview?.targets, (row, key) =>
+    key === 'before'
+      ? displayValue(row.before)
+      : key === 'after'
+        ? displayValue(preview?.operation.value)
+        : row[key],
+  );
   return (
     <Modal
       title={
@@ -58,13 +66,13 @@ export function BulkEdit({ ids, onClose }: { ids: string[]; onClose: (applied: b
             <table>
               <thead>
                 <tr>
-                  <th>Person</th>
-                  <th>Before</th>
-                  <th>After</th>
+                  {sortedTargets.header('display_name', 'Person')}
+                  {sortedTargets.header('before', 'Before')}
+                  {sortedTargets.header('after', 'After')}
                 </tr>
               </thead>
               <tbody>
-                {preview.targets.map((person: Row) => (
+                {sortedTargets.rows.map((person: Row) => (
                   <tr key={person.id}>
                     <td>{person.display_name}</td>
                     <td>{displayValue(person.before)}</td>

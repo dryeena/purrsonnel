@@ -223,6 +223,8 @@ async fn skills_and_person_exports_are_isolated_for_shared_people(db:PgPool) {
  let h=Harness::new(db).await;let hr=h.login().await;let actor=h.id("hr").await;let staff=h.id("staff").await;
  let ws:Uuid=sqlx::query_scalar("INSERT INTO workspaces(name) VALUES('NYFF') RETURNING id").fetch_one(&h.db).await.unwrap();
  sqlx::query("INSERT INTO workspace_memberships(workspace_id,user_id,role) VALUES($1,$2,'hr'),($1,$3,'member')").bind(ws).bind(actor).bind(staff).execute(&h.db).await.unwrap();
+ let nyff_dept:Uuid=sqlx::query_scalar("INSERT INTO departments(workspace_id,name,slug) VALUES($1,'NYFF historic team','nyff-historic') RETURNING id").bind(ws).fetch_one(&h.db).await.unwrap();
+ sqlx::query("INSERT INTO user_departments(workspace_id,user_id,department_id,ended_at) VALUES($1,$2,$3,now())").bind(ws).bind(staff).bind(nyff_dept).execute(&h.db).await.unwrap();
  sqlx::query("INSERT INTO workspace_permission_thresholds(workspace_id,permission,minimum_rank) VALUES($1,'people.read_sensitive',10),('00000000-0000-4000-8000-000000000001','people.read_sensitive',10) ON CONFLICT DO NOTHING").bind(ws).execute(&h.db).await.unwrap();
  let(status,skill)=h.request_in_workspace("POST","/skills",&hr,&ws.to_string(),json!({"name":"NYFF only"})).await;assert_eq!(status,StatusCode::OK,"{skill}");let id=skill["id"].as_str().unwrap();
  assert_eq!(h.request("PUT",&format!("/users/{staff}/skills/{id}"),Some(&hr),json!({})).await.0,StatusCode::NOT_FOUND);
@@ -231,8 +233,19 @@ async fn skills_and_person_exports_are_isolated_for_shared_people(db:PgPool) {
  let (_,nyff)=h.request_in_workspace("GET",&format!("/users/{staff}"),&hr,&ws.to_string(),Value::Null).await;
  assert!(!fwa["skills"].to_string().contains("NYFF only"));assert!(nyff["skills"].to_string().contains("NYFF only"));
  let (_,export)=h.request_in_workspace("GET",&format!("/users/{staff}/export"),&hr,&ws.to_string(),Value::Null).await;
- assert!(export["directory"]["skills"].to_string().contains("NYFF only"));assert!(!export.to_string().contains("Guest support"));
- let (_,export,_)=h.request("GET",&format!("/users/{staff}/export"),Some(&hr),Value::Null).await;assert!(!export.to_string().contains("NYFF only"));
+ assert!(export["directory"]["skills"].to_string().contains("NYFF only"));assert!(export["department_history"].to_string().contains("NYFF historic team"));assert!(!export.to_string().contains("Guest support"));
+ let (_,export,_)=h.request("GET",&format!("/users/{staff}/export"),Some(&hr),Value::Null).await;assert!(!export.to_string().contains("NYFF only"));assert!(!export.to_string().contains("NYFF historic team"));
+}
+
+#[sqlx::test(migrations="./migrations")]
+async fn person_export_includes_history_and_respects_interview_note_privacy(db:PgPool){
+ let h=Harness::new(db).await;let hr=h.login().await;let actor=h.id("hr").await;let sys=h.id("sys").await;let applicant=h.id("applicant").await;let staff=h.id("staff").await;
+ sqlx::query("INSERT INTO workspace_permission_thresholds(permission,minimum_rank,workspace_id) VALUES('people.read_sensitive',10,'00000000-0000-4000-8000-000000000001') ON CONFLICT DO NOTHING").execute(&h.db).await.unwrap();
+ let interview:Uuid=sqlx::query_scalar("SELECT id FROM interviews LIMIT 1").fetch_one(&h.db).await.unwrap();
+ sqlx::query("INSERT INTO interview_notes(interview_id,author_user_id,body,visibility) VALUES($1,$2,'Visible HR note','hr'),($1,$3,'Private reviewer note','author_only')").bind(interview).bind(actor).bind(sys).execute(&h.db).await.unwrap();
+ let(status,export,_)=h.request("GET",&format!("/users/{applicant}/export"),Some(&hr),Value::Null).await;assert_eq!(status,StatusCode::OK,"{export}");
+ assert!(export["interviews"].to_string().contains(&interview.to_string()));assert!(export["interview_notes"].to_string().contains("Visible HR note"));assert!(!export.to_string().contains("Private reviewer note"));
+ let(status,history,_)=h.request("GET",&format!("/users/{staff}/export"),Some(&hr),Value::Null).await;assert_eq!(status,StatusCode::OK,"{history}");assert!(!history["department_history"].as_array().unwrap().is_empty());assert!(!history["manager_history"].as_array().unwrap().is_empty());
 }
 
 #[sqlx::test(migrations="./migrations")]
@@ -735,6 +748,11 @@ async fn legacy_directory_and_team_edits_do_not_reach_another_workspace(db: PgPo
 #[sqlx::test(migrations="./migrations")]
 async fn api_reference_documents_core_payloads_and_workspace_headers(_db:PgPool){
  let doc=purrsonnel_api::openapi::document().await.0;
+ let routes=include_str!("../src/app.rs").split("if s.config.dev_auth").next().unwrap();
+ for section in routes.split(".route(\"").skip(1) {
+  let path=section.split('"').next().unwrap();
+  assert!(doc["paths"][format!("/api/v1{path}")].is_object(),"API reference is missing route {path}");
+ }
  for (path,method,field) in [("/api/v1/requests","post","idempotency_key"),("/api/v1/interviews","post","scheduled_start_at"),("/api/v1/positions","post","hiring_owner_user_id"),("/api/v1/users/{id}","patch","display_name"),("/api/v1/volunteer/entries","post","work_date"),("/api/v1/term-versions/{id}/sign","post","signature_svg"),("/api/v1/bulk-changes/execute","post","confirmed")] {
   let op=&doc["paths"][path][method];
   assert!(op["requestBody"]["content"]["application/json"]["schema"]["properties"][field].is_object(),"missing {field} in {path}");
@@ -1066,6 +1084,23 @@ fn request_body(user:Option<Uuid>,department:Option<Uuid>)->Value{json!({"recipi
  let owner=h.switch(&hr,"staff").await;let(_,own_status,_)=h.request("POST","/push/subscriptions/status",Some(&owner),json!({"endpoint":"https://fcm.googleapis.com/test"})).await;assert_eq!(own_status["active"],false);
  assert_eq!(h.request("DELETE","/push/subscriptions",Some(&owner),json!({"endpoint":"https://fcm.googleapis.com/test"})).await.0,StatusCode::OK);
  let(_,disabled,_)=h.request("POST","/push/subscriptions/status",Some(&owner),json!({"endpoint":"https://fcm.googleapis.com/test"})).await;assert_eq!(disabled["active"],false);
+}
+#[sqlx::test(migrations="./migrations")]
+async fn push_operator_contact_is_system_admin_only_validated_and_persisted(db:PgPool){
+ use base64::{Engine,engine::general_purpose::URL_SAFE_NO_PAD};use purrsonnel_api::features::push::PushService;
+ let mut h=Harness::new(db).await;
+ let private=URL_SAFE_NO_PAD.encode([7u8;32]);let public=URL_SAFE_NO_PAD.encode(web_push::VapidSignatureBuilder::from_base64_no_sub(&private).unwrap().get_public_key());
+ let mut state=AppState::new(sea_orm::SqlxPostgresConnector::from_sqlx_postgres_pool(h.db.clone()),Config{dev_auth:true,origin:"http://localhost:5173".into(),bind:"127.0.0.1:3000".into(),default_user:"dev.hr@purrsonnel.local".into(),max_volunteer_minutes:960});
+ state.push=Some(PushService::configured_without_contact(public.clone(),private.clone()).unwrap());h.router=app::router(state);
+ let hr=h.login().await;let base=h.login().await;let sys=h.switch(&base,"sys").await;
+ assert_eq!(h.request("GET","/push/admin-config",Some(&hr),Value::Null).await.0,StatusCode::FORBIDDEN);
+ assert_eq!(h.request("PUT","/push/admin-config",Some(&sys),json!({"subject":"bad"})).await.0,StatusCode::BAD_REQUEST);
+ let(_,before,_)=h.request("GET","/push/config",Some(&hr),Value::Null).await;assert_eq!(before["enabled"],false);
+ let(status,result,_)=h.request("PUT","/push/admin-config",Some(&sys),json!({"subject":"mailto:operator@example.org"})).await;assert_eq!(status,StatusCode::OK,"{result}");assert_eq!(result["enabled"],true);
+ let(_,settings,_)=h.request("GET","/push/admin-config",Some(&sys),Value::Null).await;assert_eq!(settings["subject"],"mailto:operator@example.org");assert_eq!(settings["key_configured"],true);assert!(settings.get("private_key").is_none());
+ let saved:String=sqlx::query_scalar("SELECT subject FROM push_operator_settings WHERE singleton").fetch_one(&h.db).await.unwrap();assert_eq!(saved,"mailto:operator@example.org");
+ let mut restarted=AppState::new(sea_orm::SqlxPostgresConnector::from_sqlx_postgres_pool(h.db.clone()),Config{dev_auth:true,origin:"http://localhost:5173".into(),bind:"127.0.0.1:3000".into(),default_user:"dev.hr@purrsonnel.local".into(),max_volunteer_minutes:960});restarted.push=Some(PushService::configured_without_contact(public,private).unwrap());
+ assert!(!restarted.push_enabled());purrsonnel_api::features::push::load_operator_contact(&restarted).await.unwrap();assert!(restarted.push_enabled());
 }
 #[sqlx::test(migrations="./migrations")]async fn phone_alerts_report_unconfigured_server_and_cannot_be_enabled_silently(db:PgPool){
  let h=Harness::new(db).await;let hr=h.login().await;let(_,config,_)=h.request("GET","/push/config",Some(&hr),Value::Null).await;assert_eq!(config["enabled"],false);assert!(config["public_key"].is_null());

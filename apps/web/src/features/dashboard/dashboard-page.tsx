@@ -10,6 +10,7 @@ import {
   Status,
 } from '../../components/ui';
 import { useData } from '../../hooks/use-data';
+import { useTableSort } from '../../hooks/use-table-sort';
 import { useAuth } from '../../lib/auth';
 import { date } from '../../lib/date';
 import { can } from '../../lib/permissions';
@@ -24,6 +25,7 @@ export function Dashboard(_: { path?: string }) {
   const { data: interviews } = useData<Row[]>('/interviews');
   const { data: terms } = useData<Row[]>('/terms/applicable');
   const { data: people } = useData<Row>(hr ? '/users?page_size=5&sort=display_name' : null);
+  const sortedPeople = useTableSort<Row>(people?.items, (row, key) => row[key]);
   if (loading) return <Loading />;
   if (error) return <ErrorBox message={error} />;
   if (!data) return null;
@@ -237,13 +239,13 @@ export function Dashboard(_: { path?: string }) {
                 <table>
                   <thead>
                     <tr>
-                      <th>PERSON</th>
-                      <th>DEPARTMENT</th>
-                      <th>STATUS</th>
+                      {sortedPeople.header('display_name', 'PERSON')}
+                      {sortedPeople.header('department', 'DEPARTMENT')}
+                      {sortedPeople.header('status', 'STATUS')}
                     </tr>
                   </thead>
                   <tbody>
-                    {people?.items.map((u: Row) => (
+                    {sortedPeople.rows.map((u: Row) => (
                       <tr key={u.id}>
                         <td>
                           <a class="person-cell" href={`/people?person=${u.id}`}>
