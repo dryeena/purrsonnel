@@ -2,7 +2,7 @@ import { useState } from 'preact/hooks';
 
 import { Avatar, Empty, ErrorBox, Loading, PageHead, Panel, Status } from '../../components/ui';
 import { useData } from '../../hooks/use-data';
-import { useTableSort } from '../../hooks/use-table-sort';
+import { useServerTableSort } from '../../hooks/use-server-table-sort';
 import { useAuth } from '../../lib/auth';
 import { date } from '../../lib/date';
 import { can } from '../../lib/permissions';
@@ -14,18 +14,20 @@ import { ScheduleInterview } from './schedule-interview';
 
 export function Applications(_: { path?: string }) {
   const me = useAuth();
-  const { data, error, loading } = useData<Row[]>('/applications?page_size=100');
   const [detail, setDetail] = useState<string | null>(null);
   const [final, setFinal] = useState<Row | null>(null);
   const [schedule, setSchedule] = useState<Row | null>(null);
   const [status, setStatus] = useState('');
+  const [page, setPage] = useState(1);
+  const sorted = useServerTableSort('created_at', 'desc', () => setPage(1));
   const inProgress = new URLSearchParams(location.search).get('in_progress') === '1';
-  const rows = data?.filter(
-    (a) =>
-      (!status || a.status === status) &&
-      (!inProgress || ['submitted', 'screening', 'interviewing'].includes(a.status)),
+  const {
+    data: rows,
+    error,
+    loading,
+  } = useData<Row[]>(
+    `/applications?page=${page}&page_size=25&sort=${sorted.sort}&order=${sorted.order}${status ? `&status=${encodeURIComponent(status)}` : ''}${inProgress ? '&in_progress=true' : ''}`,
   );
-  const sorted = useTableSort(rows, (row, key) => row[key]);
   return (
     <>
       <PageHead
@@ -42,7 +44,10 @@ export function Applications(_: { path?: string }) {
           <select
             value={status}
             aria-label="Filter applications by status"
-            onChange={(e) => setStatus(e.currentTarget.value)}
+            onChange={(e) => {
+              setStatus(e.currentTarget.value);
+              setPage(1);
+            }}
           >
             <option value="">All statuses</option>
             {[
@@ -59,9 +64,7 @@ export function Applications(_: { path?: string }) {
               </option>
             ))}
           </select>
-          <span class="result-count">
-            {rows?.length || 0} loaded applications · sorting applies to loaded results
-          </span>
+          <span class="result-count">{rows?.length || 0} applications on this page</span>
           {inProgress && <span class="result-count">In progress</span>}
         </div>
         {error ? (
@@ -82,7 +85,7 @@ export function Applications(_: { path?: string }) {
                 </tr>
               </thead>
               <tbody>
-                {sorted.rows.map((a) => (
+                {rows.map((a) => (
                   <tr key={a.id}>
                     <td>
                       <div class="person-cell">
@@ -137,6 +140,27 @@ export function Applications(_: { path?: string }) {
             Find an open position to start your next chapter.
           </Empty>
         )}
+        <div class="pagination">
+          <span>Page {page}</span>
+          <div>
+            <button
+              type="button"
+              class="button secondary small-button"
+              disabled={page === 1}
+              onClick={() => setPage((value) => value - 1)}
+            >
+              Previous
+            </button>
+            <button
+              type="button"
+              class="button secondary small-button"
+              disabled={!rows || rows.length < 25}
+              onClick={() => setPage((value) => value + 1)}
+            >
+              Next
+            </button>
+          </div>
+        </div>
       </Panel>
       {detail && <ApplicationDetails id={detail} onClose={() => setDetail(null)} />}{' '}
       {final && <Finalize application={final} onClose={() => setFinal(null)} />}

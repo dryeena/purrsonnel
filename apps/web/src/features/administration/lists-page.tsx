@@ -14,11 +14,13 @@ import {
   Status,
 } from '../../components/ui';
 import { useData } from '../../hooks/use-data';
+import { useServerTableSort } from '../../hooks/use-server-table-sort';
 import { useTableSort } from '../../hooks/use-table-sort';
 import { useAuth } from '../../lib/auth';
 import { date } from '../../lib/date';
 import { refresh } from '../../lib/events';
 import { downloadCsv } from '../../lib/exports';
+import { humanize } from '../../lib/text';
 import { api } from '../../services/api-client';
 import type { Row } from '../../types/api';
 import { BulkPeoplePicker } from '../people/bulk-edit';
@@ -30,7 +32,11 @@ export function Lists(_: { path?: string }) {
   const me = useAuth();
   const [editing, setEditing] = useState<Row | null>(null);
   const { data, error, loading } = useData<Row[]>('/saved-lists');
-  const { data: jobs } = useData<Row[]>('/bulk-changes');
+  const [jobPage, setJobPage] = useState(1);
+  const sortedJobs = useServerTableSort('created_at', 'desc', () => setJobPage(1));
+  const { data: jobs } = useData<Row[]>(
+    `/bulk-changes?page=${jobPage}&page_size=25&sort=${sortedJobs.sort}&order=${sortedJobs.order}`,
+  );
   const [create, setCreate] = useState(false);
   const [selectPeople, setSelectPeople] = useState(false);
   const [filter, setFilter] = useState<Row>({ op: 'and', args: [] });
@@ -38,9 +44,6 @@ export function Lists(_: { path?: string }) {
   const [chosen, setChosen] = useState<Row | null>(null);
   const [preview, setPreview] = useState<Row | null>(null);
   const [outcome, setOutcome] = useState<Row | null>(null);
-  const sortedJobs = useTableSort(jobs, (row, key) =>
-    key === 'operation' ? `${row.operation_json.field} ${row.operation_json.value}` : row[key],
-  );
   const sortedTargets = useTableSort<Row>(preview?.targets, (row, key) =>
     key === 'after'
       ? String(preview?.operation.value ?? '')
@@ -114,10 +117,7 @@ export function Lists(_: { path?: string }) {
           </Empty>
         </Panel>
       )}
-      <Panel
-        title="Bulk change history"
-        description="The latest 50 jobs; sorting applies to these jobs."
-      >
+      <Panel title="Bulk change history" description="Reviewed snapshots and per-person outcomes.">
         {jobs?.length ? (
           <div class="table-wrap">
             <table>
@@ -131,11 +131,11 @@ export function Lists(_: { path?: string }) {
                 </tr>
               </thead>
               <tbody>
-                {sortedJobs.rows.map((j) => (
+                {jobs.map((j) => (
                   <tr key={j.id}>
                     <td>{date(j.created_at, true)}</td>
                     <td>
-                      {j.operation_json.field} → {String(j.operation_json.value)}
+                      {humanize(j.operation_json.field)} → {String(j.operation_json.value)}
                     </td>
                     <td>{j.preview_count}</td>
                     <td>
@@ -164,6 +164,27 @@ export function Lists(_: { path?: string }) {
             Completed changes and conflicts will be recorded here.
           </Empty>
         )}
+        <div class="pagination">
+          <span>Page {jobPage}</span>
+          <div>
+            <button
+              type="button"
+              class="button secondary small-button"
+              disabled={jobPage === 1}
+              onClick={() => setJobPage((value) => value - 1)}
+            >
+              Previous
+            </button>
+            <button
+              type="button"
+              class="button secondary small-button"
+              disabled={!jobs || jobs.length < 25}
+              onClick={() => setJobPage((value) => value + 1)}
+            >
+              Next
+            </button>
+          </div>
+        </div>
       </Panel>
       {selectPeople && <BulkPeoplePicker onClose={() => setSelectPeople(false)} />}
       {editing && (

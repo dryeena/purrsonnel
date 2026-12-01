@@ -2,16 +2,16 @@ import { useState } from 'preact/hooks';
 
 import { Badge, Empty, ErrorBox, Loading, PageHead, Panel } from '../../components/ui';
 import { useData } from '../../hooks/use-data';
-import { useTableSort } from '../../hooks/use-table-sort';
+import { useServerTableSort } from '../../hooks/use-server-table-sort';
 import { date } from '../../lib/date';
 import { humanize } from '../../lib/text';
 import type { Row } from '../../types/api';
 
 export function Audit(_: { path?: string }) {
   const [page, setPage] = useState(1);
-  const { data, error, loading } = useData<Row[]>(`/audit-events?page=${page}&page_size=25`);
-  const sorted = useTableSort(data, (row, key) =>
-    key === 'after_json' ? JSON.stringify(row.after_json ?? '') : row[key],
+  const sorted = useServerTableSort('created_at', 'desc', () => setPage(1));
+  const { data, error, loading } = useData<Row[]>(
+    `/audit-events?page=${page}&page_size=25&sort=${sorted.sort}&order=${sorted.order}`,
   );
   return (
     <>
@@ -38,7 +38,7 @@ export function Audit(_: { path?: string }) {
                 </tr>
               </thead>
               <tbody>
-                {sorted.rows.map((e) => (
+                {data.map((e) => (
                   <tr key={e.id}>
                     <td class="nowrap">{date(e.created_at, true)}</td>
                     <td>{e.actor_name || 'System'}</td>
@@ -63,7 +63,7 @@ export function Audit(_: { path?: string }) {
           <Empty title="No events on this page" />
         )}
         <div class="pagination">
-          <span>Page {page} · sorting applies to this page</span>
+          <span>Page {page} · read only history</span>
           <div>
             <button
               type="button"

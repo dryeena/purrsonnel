@@ -651,12 +651,19 @@ pub async fn schedule(
     Ok(Json(json!({"id":id})))
 }
 
+#[derive(Deserialize)]
+pub struct ApplicationQuery {page:Option<i64>,page_size:Option<i64>,sort:Option<String>,order:Option<String>,status:Option<String>,in_progress:Option<bool>}
 pub async fn applications(
     State(state): State<AppState>,
     actor: WorkspacePrincipal,
-    Query(page): Query<Page>,
+    Query(query): Query<ApplicationQuery>,
 ) -> Result<Json<Value>> {
-    let rows=state.db.query_all(sql("SELECT (to_jsonb(a)-'answers_json')||jsonb_build_object('applicant_name',u.display_name,'position',p.title,'department',d.name,'department_id',d.id,'hiring_owner_user_id',p.hiring_owner_user_id) FROM applications a JOIN users u ON u.id=a.applicant_user_id JOIN position_postings p ON p.id=a.position_posting_id JOIN departments d ON d.id=p.department_id WHERE p.workspace_id=$2 AND (a.applicant_user_id=$1 OR (p.hiring_owner_user_id=$1 AND has_workspace_permission($1,$2,'interviews.finalize',p.department_id)) OR has_workspace_permission($1,$2,'applications.review',p.department_id)) ORDER BY a.created_at DESC LIMIT $3 OFFSET $4",vec![actor.id.into(),actor.workspace_id.into(),page.limit().into(),page.offset().into()])).await?;
+    let column=match query.sort.as_deref().unwrap_or("created_at") {"created_at"=>"a.created_at","applicant_name"=>"u.display_name","position"=>"p.title","department"=>"d.name","status"=>"a.status","submitted_at"=>"a.submitted_at",_=>return Err(ApiError::bad("Invalid application sort column"))};
+    let direction=match query.order.as_deref().unwrap_or("desc") {"asc"=>"ASC","desc"=>"DESC",_=>return Err(ApiError::bad("Invalid sort order"))};
+    if query.status.as_deref().is_some_and(|s|!["draft","submitted","screening","interviewing","offered","approved","rejected","withdrawn"].contains(&s)){return Err(ApiError::bad("Invalid application status"));}
+    let page=Page{page:query.page,page_size:query.page_size};
+    let statement=format!("SELECT (to_jsonb(a)-'answers_json')||jsonb_build_object('applicant_name',u.display_name,'position',p.title,'department',d.name,'department_id',d.id,'hiring_owner_user_id',p.hiring_owner_user_id) FROM applications a JOIN users u ON u.id=a.applicant_user_id JOIN position_postings p ON p.id=a.position_posting_id JOIN departments d ON d.id=p.department_id WHERE p.workspace_id=$2 AND (a.applicant_user_id=$1 OR (p.hiring_owner_user_id=$1 AND has_workspace_permission($1,$2,'interviews.finalize',p.department_id)) OR has_workspace_permission($1,$2,'applications.review',p.department_id)) AND ($5::text IS NULL OR a.status=$5) AND (NOT $6 OR a.status IN ('submitted','screening','interviewing')) ORDER BY {column} {direction} NULLS LAST,a.id ASC LIMIT $3 OFFSET $4");
+    let rows=state.db.query_all(sql(&statement,vec![actor.id.into(),actor.workspace_id.into(),page.limit().into(),page.offset().into(),query.status.into(),query.in_progress.unwrap_or(false).into()])).await?;
     let values: Vec<Value> = rows
         .into_iter()
         .map(|row| row.try_get_by_index(0))

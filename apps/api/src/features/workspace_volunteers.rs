@@ -4,6 +4,7 @@ use axum::{
     Json,
 };
 use chrono::{DateTime, Utc};
+use serde::Deserialize;
 use sea_orm::{ConnectionTrait, DatabaseTransaction, DbBackend, Statement, TransactionTrait};
 use serde_json::{json, Value};
 use uuid::Uuid;
@@ -45,12 +46,18 @@ fn validate_entry(state: &AppState, body: &Entry) -> Result<i32> {
     Ok(minutes)
 }
 
+#[derive(Deserialize)]
+pub struct EntryQuery {page:Option<i64>,page_size:Option<i64>,sort:Option<String>,order:Option<String>,event_id:Option<Uuid>,mine:Option<bool>}
 pub async fn list(
     State(state): State<AppState>,
     actor: WorkspacePrincipal,
-    Query(page): Query<Page>,
+    Query(query): Query<EntryQuery>,
 ) -> Result<Json<Value>> {
-    let rows=state.db.query_all(sql("SELECT to_jsonb(e)||jsonb_build_object('volunteer_name',u.display_name,'department',d.name,'event',ev.name,'decided_by_name',a.display_name) FROM volunteer_entries e JOIN users u ON u.id=e.volunteer_user_id JOIN departments d ON d.id=e.department_id LEFT JOIN event_editions ev ON ev.id=e.event_edition_id LEFT JOIN users a ON a.id=e.decided_by_user_id WHERE e.workspace_id=$1 AND (e.volunteer_user_id=$2 OR has_workspace_permission($2,$1,'volunteer.time.approve',e.department_id) OR has_workspace_permission($2,$1,'volunteer.time.admin',e.department_id)) ORDER BY e.created_at DESC,e.id LIMIT $3 OFFSET $4",vec![actor.workspace_id.into(),actor.id.into(),page.limit().into(),page.offset().into()])).await?;
+    let column=match query.sort.as_deref().unwrap_or("created_at") {"created_at"=>"e.created_at","volunteer_name"=>"u.display_name","work_date"=>"e.work_date","department"=>"d.name","minutes_worked"=>"e.minutes_worked","status"=>"e.status",_=>return Err(ApiError::bad("Invalid volunteer sort column"))};
+    let direction=match query.order.as_deref().unwrap_or("desc") {"asc"=>"ASC","desc"=>"DESC",_=>return Err(ApiError::bad("Invalid sort order"))};
+    let page=Page{page:query.page,page_size:query.page_size};
+    let statement=format!("SELECT to_jsonb(e)||jsonb_build_object('volunteer_name',u.display_name,'department',d.name,'event',ev.name,'decided_by_name',a.display_name) FROM volunteer_entries e JOIN users u ON u.id=e.volunteer_user_id JOIN departments d ON d.id=e.department_id LEFT JOIN event_editions ev ON ev.id=e.event_edition_id LEFT JOIN users a ON a.id=e.decided_by_user_id WHERE e.workspace_id=$1 AND (e.volunteer_user_id=$2 OR has_workspace_permission($2,$1,'volunteer.time.approve',e.department_id) OR has_workspace_permission($2,$1,'volunteer.time.admin',e.department_id)) AND ($5::uuid IS NULL OR e.event_edition_id=$5) AND (NOT $6 OR e.volunteer_user_id=$2) ORDER BY {column} {direction} NULLS LAST,e.id ASC LIMIT $3 OFFSET $4");
+    let rows=state.db.query_all(sql(&statement,vec![actor.workspace_id.into(),actor.id.into(),page.limit().into(),page.offset().into(),query.event_id.into(),query.mine.unwrap_or(false).into()])).await?;
     let values: Vec<Value> = rows
         .into_iter()
         .map(|row| row.try_get_by_index(0))

@@ -249,6 +249,31 @@ async fn person_export_includes_history_and_respects_interview_note_privacy(db:P
 }
 
 #[sqlx::test(migrations="./migrations")]
+async fn paginated_tables_sort_before_pagination_and_validate_columns(db:PgPool){
+ let h=Harness::new(db).await;let hr=h.login().await;let actor=h.id("hr").await;let volunteer=h.id("volunteer").await;let dept=h.dept("Registration").await;
+ sqlx::query("INSERT INTO audit_events(actor_user_id,action,resource_type) SELECT $1,'zz_sort_'||lpad(n::text,2,'0'),'test' FROM generate_series(1,30) n").bind(actor).execute(&h.db).await.unwrap();
+ let(status,first,_)=h.request("GET","/audit-events?sort=action&order=desc&page=1&page_size=10",Some(&hr),Value::Null).await;assert_eq!(status,StatusCode::OK);assert_eq!(first[0]["action"],"zz_sort_30");
+ let(_,second,_)=h.request("GET","/audit-events?sort=action&order=desc&page=2&page_size=10",Some(&hr),Value::Null).await;assert_eq!(second[0]["action"],"zz_sort_20");
+ assert_eq!(h.request("GET","/audit-events?sort=bad&order=asc",Some(&hr),Value::Null).await.0,StatusCode::BAD_REQUEST);
+ sqlx::query("INSERT INTO users(display_name,email,status) SELECT 'Sort Person '||lpad(n::text,2,'0'),'sort-person-'||n||'@example.invalid','active' FROM generate_series(1,30) n").execute(&h.db).await.unwrap();
+ sqlx::query("INSERT INTO applications(position_posting_id,applicant_user_id,status) SELECT (SELECT id FROM position_postings LIMIT 1),id,'submitted' FROM users WHERE email LIKE 'sort-person-%@example.invalid'").execute(&h.db).await.unwrap();
+ let(status,first,_)=h.request("GET","/applications?sort=applicant_name&order=asc&status=submitted&page=1&page_size=10",Some(&hr),Value::Null).await;assert_eq!(status,StatusCode::OK);assert_eq!(first[0]["applicant_name"],"Sort Person 01");
+ let(_,second,_)=h.request("GET","/applications?sort=applicant_name&order=asc&status=submitted&page=2&page_size=10",Some(&hr),Value::Null).await;assert_eq!(second[0]["applicant_name"],"Sort Person 11");
+ assert_eq!(h.request("GET","/applications?sort=bad",Some(&hr),Value::Null).await.0,StatusCode::BAD_REQUEST);
+ sqlx::query("INSERT INTO volunteer_entries(volunteer_user_id,department_id,work_date,minutes_worked,work_description,status) SELECT $1,$2,current_date,n,'Sort fixture','draft' FROM generate_series(1,30) n").bind(volunteer).bind(dept).execute(&h.db).await.unwrap();
+ let(status,first,_)=h.request("GET","/volunteer/entries?sort=minutes_worked&order=asc&page=1&page_size=10",Some(&hr),Value::Null).await;assert_eq!(status,StatusCode::OK);assert_eq!(first[0]["minutes_worked"],1);
+ let(_,second,_)=h.request("GET","/volunteer/entries?sort=minutes_worked&order=asc&page=2&page_size=10",Some(&hr),Value::Null).await;assert_eq!(second[0]["minutes_worked"],11);
+ assert_eq!(h.request("GET","/volunteer/entries?sort=bad",Some(&hr),Value::Null).await.0,StatusCode::BAD_REQUEST);
+ sqlx::query("INSERT INTO bulk_change_jobs(creator_user_id,requested_filter_snapshot_json,target_user_ids_json,operation_json,preview_count,status) SELECT $1,'{}','[]',jsonb_build_object('field','status','value','active'),n,'previewed' FROM generate_series(1,30) n").bind(actor).execute(&h.db).await.unwrap();
+ let(status,jobs,_)=h.request("GET","/bulk-changes?sort=preview_count&order=desc&page=2&page_size=10",Some(&hr),Value::Null).await;assert_eq!(status,StatusCode::OK);assert_eq!(jobs[0]["preview_count"],20);
+ assert_eq!(h.request("GET","/bulk-changes?sort=bad",Some(&hr),Value::Null).await.0,StatusCode::BAD_REQUEST);
+ sqlx::query("INSERT INTO users(display_name,email,status) SELECT 'ZZ Compliance '||lpad(n::text,2,'0'),'sort-compliance-'||n||'@example.invalid','active' FROM generate_series(1,30) n").execute(&h.db).await.unwrap();
+ sqlx::query("INSERT INTO workspace_memberships(workspace_id,user_id) SELECT '00000000-0000-4000-8000-000000000001',id FROM users WHERE email LIKE 'sort-compliance-%@example.invalid'").execute(&h.db).await.unwrap();
+ let(status,compliance,_)=h.request("GET","/terms/compliance?sort=display_name&order=desc&page=2&page_size=10",Some(&hr),Value::Null).await;assert_eq!(status,StatusCode::OK,"{compliance}");assert_eq!(compliance[0]["display_name"],"ZZ Compliance 20");
+ assert_eq!(h.request("GET","/terms/compliance?sort=bad",Some(&hr),Value::Null).await.0,StatusCode::BAD_REQUEST);
+}
+
+#[sqlx::test(migrations="./migrations")]
 async fn workspace_hr_ordinary_access_follows_rank_thresholds(db: PgPool) {
  let h=Harness::new(db).await; let base=h.login().await; let hr_id=h.id("hr").await;
  let workspace=Uuid::parse_str("00000000-0000-4000-8000-000000000001").unwrap();

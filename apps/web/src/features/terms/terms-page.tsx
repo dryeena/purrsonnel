@@ -13,13 +13,14 @@ import {
   Panel,
 } from '../../components/ui';
 import { useData } from '../../hooks/use-data';
-import { useTableSort } from '../../hooks/use-table-sort';
 import { useAuth } from '../../lib/auth';
 import { date } from '../../lib/date';
 import { refresh } from '../../lib/events';
 import { can } from '../../lib/permissions';
 import { api } from '../../services/api-client';
 import type { Row } from '../../types/api';
+
+import { ComplianceTable } from './compliance-table';
 
 export function Terms(_: { path?: string }) {
   const me = useAuth();
@@ -31,12 +32,8 @@ export function Terms(_: { path?: string }) {
   const [policyFields, setPolicyFields] = useState<Row[]>([]);
   const { data: mine, error, loading } = useData<Row[]>('/terms/applicable');
   const { data: managed } = useData<Row[]>(can(me, 'terms.manage') ? '/terms' : null);
-  const { data: compliance } = useData<Row[]>(
-    can(me, 'terms.read_compliance') ? '/terms/compliance' : null,
-  );
   const pending = mine?.filter((t) => !t.signed_at).length || 0;
   const current = mine?.filter((t) => (tab === 'signed' ? !!t.signed_at : !t.signed_at)) || [];
-  const sortedCompliance = useTableSort(compliance, (row, key) => row[key]);
   return (
     <>
       <PageHead
@@ -115,37 +112,7 @@ export function Terms(_: { path?: string }) {
           ))}
         </div>
       ) : tab === 'compliance' ? (
-        <Panel
-          title="Current version acknowledgments"
-          description="Each applicable policy is tracked separately."
-        >
-          <div class="table-wrap">
-            <table>
-              <thead>
-                <tr>
-                  {sortedCompliance.header('display_name', 'PERSON')}
-                  {sortedCompliance.header('title', 'POLICY')}
-                  {sortedCompliance.header('version_number', 'VERSION')}
-                  {sortedCompliance.header('signed_at', 'ACKNOWLEDGMENT')}
-                </tr>
-              </thead>
-              <tbody>
-                {sortedCompliance.rows.map((r) => (
-                  <tr key={r.id}>
-                    <td>{r.display_name}</td>
-                    <td>{r.title}</td>
-                    <td>v{r.version_number}</td>
-                    <td>
-                      <Badge tone={r.signed_at ? 'green' : 'amber'}>
-                        {r.signed_at ? date(r.signed_at) : 'Pending'}
-                      </Badge>
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-        </Panel>
+        <ComplianceTable />
       ) : current.length ? (
         <div class="card-grid">
           {current.map((t) => (

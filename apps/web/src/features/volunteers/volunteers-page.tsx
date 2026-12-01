@@ -13,6 +13,7 @@ import {
   Status,
 } from '../../components/ui';
 import { useData } from '../../hooks/use-data';
+import { useServerTableSort } from '../../hooks/use-server-table-sort';
 import { useTableSort } from '../../hooks/use-table-sort';
 import { useAuth } from '../../lib/auth';
 import { date } from '../../lib/date';
@@ -35,17 +36,20 @@ export function Volunteers(_: { path?: string }) {
   const [tab, setTab] = useState(new URLSearchParams(location.search).get('tab') || 'entries');
   const [timeMode, setTimeMode] = useState(false);
   const [eventId, setEventId] = useState('');
+  const [page, setPage] = useState(1);
+  const sortedEntries = useServerTableSort('created_at', 'desc', () => setPage(1));
   const {
     data: entries,
     error,
     loading,
-  } = useData<Row[]>('/volunteer/entries?page_size=100', 15000);
+  } = useData<Row[]>(
+    `/volunteer/entries?page=${page}&page_size=25&sort=${sortedEntries.sort}&order=${sortedEntries.order}${tab === 'mine' ? '&mine=true' : ''}${eventId ? `&event_id=${eventId}` : ''}`,
+    15000,
+  );
   const { data: org } = useData<Row>('/organization/tree');
   const { data: report } = useData<Row[]>('/volunteer/reports/hours');
   const approve = !!me.user.personnel_level_id && can(me, 'volunteer.time.approve');
-  const rows =
-    tab === 'mine' ? entries?.filter((e) => e.volunteer_user_id === me.user.id) : entries;
-  const eventRows = rows?.filter((entry) => !eventId || entry.event_edition_id === eventId);
+  const eventRows = entries;
   const reportRows = report?.filter((entry) => !eventId || entry.event_edition_id === eventId);
   const reportGroups = Object.values(
     (reportRows || []).reduce<Record<string, Row>>((groups, entry) => {
@@ -60,14 +64,11 @@ export function Volunteers(_: { path?: string }) {
       return groups;
     }, {}),
   );
-  const sortedEntries = useTableSort(eventRows, (row, key) => row[key]);
   const sortedReport = useTableSort(reportGroups, (row, key) =>
     key === 'assignments' ? row.entries.length : key === 'event' ? eventId : row[key],
   );
   const minutes =
-    entries
-      ?.filter((e) => e.volunteer_user_id === me.user.id && e.status === 'approved')
-      .reduce((n, e) => n + e.minutes_worked, 0) || 0;
+    report?.filter((e) => e.user_id === me.user.id).reduce((n, e) => n + Number(e.minutes), 0) || 0;
   return (
     <>
       <PageHead
@@ -123,7 +124,10 @@ export function Volunteers(_: { path?: string }) {
             role="tab"
             aria-selected={tab === key}
             class={tab === key ? 'active' : ''}
-            onClick={() => setTab(key)}
+            onClick={() => {
+              setTab(key);
+              setPage(1);
+            }}
           >
             {label}
           </button>
@@ -132,7 +136,13 @@ export function Volunteers(_: { path?: string }) {
       <div class="toolbar">
         <label>
           <span>Event</span>
-          <select value={eventId} onChange={(event) => setEventId(event.currentTarget.value)}>
+          <select
+            value={eventId}
+            onChange={(event) => {
+              setEventId(event.currentTarget.value);
+              setPage(1);
+            }}
+          >
             <option value="">All active events</option>
             {org?.events.map((event: Row) => (
               <option key={event.id} value={event.id}>
@@ -143,11 +153,6 @@ export function Volunteers(_: { path?: string }) {
         </label>
       </div>
       <Panel>
-        {tab !== 'report' && (
-          <p class="small-note table-note">
-            The latest 100 entries are shown; sorting applies to these entries.
-          </p>
-        )}
         {error ? (
           <ErrorBox message={error} />
         ) : loading ? (
@@ -212,7 +217,7 @@ export function Volunteers(_: { path?: string }) {
                 </tr>
               </thead>
               <tbody>
-                {sortedEntries.rows.map((e) => (
+                {eventRows.map((e) => (
                   <tr key={e.id}>
                     <td>
                       <strong>{e.volunteer_name}</strong>
@@ -280,6 +285,29 @@ export function Volunteers(_: { path?: string }) {
           <Empty title="Your next helping hand starts here">
             Log an entry when you’ve finished volunteering.
           </Empty>
+        )}
+        {tab !== 'report' && (
+          <div class="pagination">
+            <span>Page {page}</span>
+            <div>
+              <button
+                type="button"
+                class="button secondary small-button"
+                disabled={page === 1}
+                onClick={() => setPage((value) => value - 1)}
+              >
+                Previous
+              </button>
+              <button
+                type="button"
+                class="button secondary small-button"
+                disabled={!eventRows || eventRows.length < 25}
+                onClick={() => setPage((value) => value + 1)}
+              >
+                Next
+              </button>
+            </div>
+          </div>
         )}
       </Panel>
       {newEntry && (

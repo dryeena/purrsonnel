@@ -1,5 +1,5 @@
 use axum::{
-    extract::{Path, State},
+    extract::{Path, Query, State},
     Json,
 };
 use sea_orm::{
@@ -269,12 +269,17 @@ pub async fn sign(
     Ok(Json(receipt))
 }
 
+#[derive(Deserialize)]
+pub struct ComplianceQuery {page:Option<i64>,page_size:Option<i64>,sort:Option<String>,order:Option<String>}
 pub async fn compliance(
     State(state): State<AppState>,
     actor: WorkspacePrincipal,
+    Query(query):Query<ComplianceQuery>,
 ) -> Result<Json<Value>> {
-    let rows=state.db.query_all(statement(
-        r#"SELECT jsonb_build_object('user_id',u.id,'display_name',u.display_name,'term_id',t.id,
+    let column=match query.sort.as_deref().unwrap_or("display_name") {"display_name"=>"u.display_name","title"=>"t.title","version_number"=>"v.version_number","signed_at"=>"sig.consented_at",_=>return Err(ApiError::bad("Invalid compliance sort column"))};
+    let direction=match query.order.as_deref().unwrap_or("asc") {"asc"=>"ASC","desc"=>"DESC",_=>return Err(ApiError::bad("Invalid sort order"))};
+    let page=super::Page{page:query.page,page_size:query.page_size};
+    let sql=format!(r#"SELECT jsonb_build_object('user_id',u.id,'display_name',u.display_name,'term_id',t.id,
            'title',t.title,'version_number',v.version_number,'signed_at',sig.consented_at)
            FROM users u JOIN workspace_memberships m ON m.user_id=u.id AND m.workspace_id=$2
            JOIN terms t ON t.workspace_id=m.workspace_id
@@ -282,8 +287,10 @@ pub async fn compliance(
            LEFT JOIN term_signatures sig ON sig.term_version_id=v.id AND sig.user_id=u.id
            WHERE u.status='active' AND visible_workspace_person($1,$2,u.id,'terms.read_compliance')
              AND applicable_workspace_term(t.id,u.id,$2)
-           ORDER BY u.display_name,t.title LIMIT 1000"#,
-        vec![actor.id.into(),actor.workspace_id.into()],
+           ORDER BY {column} {direction} NULLS LAST,u.id,t.id LIMIT $3 OFFSET $4"#);
+    let rows=state.db.query_all(statement(
+        &sql,
+        vec![actor.id.into(),actor.workspace_id.into(),page.limit().into(),page.offset().into()],
     )).await?;
     let records: Vec<Value> = rows
         .into_iter()

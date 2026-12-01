@@ -62,13 +62,13 @@ Department-filter membership is independent of primary membership. `verified_yea
 | `POST /terms/{id}/versions` | `{body_markdown}` | Global `terms.manage`; new draft; no editing published evidence |
 | `POST /terms/{id}/publish` | `{version_id}` | Global `terms.manage`; locks term; supersedes old version atomically |
 | `POST /term-versions/{id}/sign` | `{typed_name,consent:true,signature_svg,answers}` | Own authenticated user; signature drawing and form answers; current/applicable version only; immutable evidence; idempotent receipt |
-| `GET /terms/compliance` | — | Rows filtered by `terms.read_compliance` scope, up to 1,000; never returns another person’s signature text |
+| `GET /terms/compliance` | `page,page_size,sort,order` | Rows filtered by `terms.read_compliance` scope and sorted before pagination; never returns another person’s signature text |
 
 ## Volunteer time
 
 | Method/path | Request | Checks / response |
 | --- | --- | --- |
-| `GET /volunteer/entries` | `page,page_size` | Own entries or staff scope; department/approver display names |
+| `GET /volunteer/entries` | `page,page_size,sort,order,event_id,mine` | Own entries or staff scope; filters and sorting apply before pagination |
 | `POST /volunteer/entries` | `{department_id,event_edition_id?,work_date,minutes_worked?,started_at?,ended_at?,work_description}` | `volunteer.time.submit`, linked active eligible person; exactly one duration mode; 1–960 minutes; overlap guard; draft |
 | `POST /volunteer/entries/{id}/submit` | `{}` | Own draft; submit permission; audited transition |
 | `POST /volunteer/entries/{id}/withdraw` | `{}` | Own draft/submitted entry; revokes codes |
@@ -91,7 +91,7 @@ Navigation-only staff QR uses `${window.location.origin}/volunteer` with no toke
 | `GET /form-templates` | — | `positions.manage` scope; template/version library |
 | `POST /form-templates` | `{name,department_id?,schema:[question,…]}` | `positions.manage` scope; immutable v1 |
 | `POST /form-templates/{id}/versions` | `{schema:[question,…]}` | Scope check; new immutable version |
-| `GET /applications` | `page,page_size` | Own or scoped `applications.review`; no answer bodies in list |
+| `GET /applications` | `page,page_size,sort,order,status,in_progress` | Own or scoped `applications.review`; filters and sorting apply before pagination; no answer bodies in list |
 | `POST /applications` | `{position_posting_id,answers_json}` | `applications.submit`; open/nonexpired posting; own draft; duplicate active submission prevented |
 | `GET /applications/{id}` | — | Own or scoped review; sensitive answers stripped without sensitive access |
 | `PATCH /applications/{id}` | `{answers_json}` | Own draft only; bounded data |
@@ -115,9 +115,9 @@ Controlled questions use `{key,label,type,required,options?,max_length?,sensitiv
 | `DELETE /saved-lists/{id}` | — | Owner only |
 | `POST /bulk-changes/preview` | `{filter,operation:{field:"status"|"volunteer_eligible",value}}` | Global `people.bulk_update`; scoped `people.edit` targets; <=250; stores exact snapshot/version; 30-minute expiry |
 | `POST /bulk-changes/execute` | `{preview_id,confirmed:true}` | Same creator; one execution; rechecks edit access/version per person; conflicts reported; per-person audit |
-| `GET /bulk-changes` | — | Global bulk permission; own 50 most recent jobs, outcomes |
+| `GET /bulk-changes` | `page,page_size,sort,order` | Own jobs and outcomes, sorted before pagination; requires bulk permission |
 | `GET /dashboard` | — | Principal-tailored counts; visible departments; own notifications |
-| `GET /audit-events` | `page,page_size` | Global `audit.read`; append-only events; no private note/answer bodies |
+| `GET /audit-events` | `page,page_size,sort,order` | Workspace `audit.read`; sort before pagination; append-only events |
 
 Filter examples:
 

@@ -447,9 +447,15 @@ pub async fn execute(
     Ok(Json(json!({"status":status,"results":results})))
 }
 
-pub async fn jobs(State(state): State<AppState>, actor: WorkspacePrincipal) -> Result<Json<Value>> {
+#[derive(Deserialize)]
+pub struct JobQuery {page:Option<i64>,page_size:Option<i64>,sort:Option<String>,order:Option<String>}
+pub async fn jobs(State(state): State<AppState>, actor: WorkspacePrincipal,axum::extract::Query(query):axum::extract::Query<JobQuery>) -> Result<Json<Value>> {
     actor.require(&state, "people.bulk_update", None).await?;
-    let rows=state.db.query_all(sql("SELECT to_jsonb(j) FROM bulk_change_jobs j WHERE workspace_id=$1 AND creator_user_id=$2 ORDER BY created_at DESC,id DESC LIMIT 50",vec![actor.workspace_id.into(),actor.id.into()])).await?;
+    let column=match query.sort.as_deref().unwrap_or("created_at") {"created_at"=>"j.created_at","operation"=>"j.operation_json->>'field'","preview_count"=>"j.preview_count","status"=>"j.status",_=>return Err(ApiError::bad("Invalid bulk history sort column"))};
+    let direction=match query.order.as_deref().unwrap_or("desc") {"asc"=>"ASC","desc"=>"DESC",_=>return Err(ApiError::bad("Invalid sort order"))};
+    let page=super::Page{page:query.page,page_size:query.page_size};
+    let statement=format!("SELECT to_jsonb(j) FROM bulk_change_jobs j WHERE workspace_id=$1 AND creator_user_id=$2 ORDER BY {column} {direction} NULLS LAST,j.id ASC LIMIT $3 OFFSET $4");
+    let rows=state.db.query_all(sql(&statement,vec![actor.workspace_id.into(),actor.id.into(),page.limit().into(),page.offset().into()])).await?;
     let values: Vec<Value> = rows
         .into_iter()
         .map(|row| row.try_get_by_index(0))

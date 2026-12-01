@@ -3,6 +3,9 @@ use serde_json::{json,Value};
 use crate::{AppState,auth::WorkspacePrincipal,error::{ApiError,Result}};
 use sea_orm::{ConnectionTrait,DbBackend,Statement};
 use super::Page;
+use serde::Deserialize;
+#[derive(Deserialize)]
+pub struct AuditQuery {page:Option<i64>,page_size:Option<i64>,sort:Option<String>,order:Option<String>}
 pub async fn dashboard(State(s):State<AppState>,p:WorkspacePrincipal)->Result<Json<Value>>{
  let stmt=|sql:&str|Statement::from_sql_and_values(DbBackend::Postgres,sql,vec![p.id.into(),p.workspace_id.into()]);
  let counts:Value=s.db.query_one(stmt(r#"SELECT jsonb_build_object(
@@ -17,8 +20,12 @@ pub async fn dashboard(State(s):State<AppState>,p:WorkspacePrincipal)->Result<Js
  let activity:Vec<Value>=s.db.query_all(stmt("SELECT jsonb_build_object('id',id,'type',type,'payload',payload_json,'created_at',created_at) FROM notifications WHERE recipient_user_id=$1 AND workspace_id=$2 ORDER BY created_at DESC LIMIT 5")).await?.into_iter().map(|row|row.try_get_by_index(0)).collect::<std::result::Result<_,_>>()?;
  Ok(Json(json!({"counts":counts,"departments":departments,"notifications":activity})))
 }
-pub async fn audit(State(s):State<AppState>,p:WorkspacePrincipal,Query(page):Query<Page>)->Result<Json<Value>>{
+pub async fn audit(State(s):State<AppState>,p:WorkspacePrincipal,Query(query):Query<AuditQuery>)->Result<Json<Value>>{
  p.require(&s,"audit.read",None).await?;
- let rows=s.db.query_all(Statement::from_sql_and_values(DbBackend::Postgres,"SELECT to_jsonb(e)||jsonb_build_object('actor_name',u.display_name) FROM audit_events e LEFT JOIN users u ON u.id=e.actor_user_id WHERE e.workspace_id=$1 ORDER BY e.created_at DESC,e.id DESC LIMIT $2 OFFSET $3",vec![p.workspace_id.into(),page.limit().into(),page.offset().into()])).await?;
+ let column=match query.sort.as_deref().unwrap_or("created_at") {"created_at"=>"e.created_at","actor_name"=>"u.display_name","action"=>"e.action","resource_type"=>"e.resource_type","after_json"=>"e.after_json::text",_=>return Err(ApiError::bad("Invalid audit sort column"))};
+ let direction=match query.order.as_deref().unwrap_or("desc") {"asc"=>"ASC","desc"=>"DESC",_=>return Err(ApiError::bad("Invalid sort order"))};
+ let page=Page{page:query.page,page_size:query.page_size};
+ let sql=format!("SELECT to_jsonb(e)||jsonb_build_object('actor_name',u.display_name) FROM audit_events e LEFT JOIN users u ON u.id=e.actor_user_id WHERE e.workspace_id=$1 ORDER BY {column} {direction} NULLS LAST,e.id ASC LIMIT $2 OFFSET $3");
+ let rows=s.db.query_all(Statement::from_sql_and_values(DbBackend::Postgres,sql,vec![p.workspace_id.into(),page.limit().into(),page.offset().into()])).await?;
  let items:Vec<Value>=rows.into_iter().map(|row|row.try_get_by_index(0)).collect::<std::result::Result<_,_>>()?;Ok(Json(json!(items)))
 }

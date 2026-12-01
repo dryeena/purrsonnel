@@ -73,7 +73,7 @@ pub fn enrich(document: &mut Value) {
     document["paths"]["/api/v1/auth/me"]["get"]["responses"]["200"]["content"]=json!({"application/json":{"schema":{"type":"object","required":["user","workspace_id","grants","dev_mode","csrf_token"],"properties":{"user":person,"workspace_id":uuid,"grants":{"type":"array","items":object},"dev_mode":boolean,"csrf_token":text,"identities":{"type":"array","items":object}}}}});
     document["paths"]["/api/v1/schedules"]["get"]["responses"]["200"]["content"]=json!({"application/json":{"schema":{"type":"array","items":{"type":"object","required":["id","event_edition_id","department_id","title","starts_at","ends_at","slots","assigned_count"],"properties":{"id":uuid,"event_edition_id":uuid,"department_id":uuid,"title":text,"starts_at":date_time,"ends_at":date_time,"slots":{"type":"integer"},"assigned_count":{"type":"integer"},"assigned":{"type":"array","items":{"type":"object","required":["id","display_name"],"properties":{"id":uuid,"display_name":text}}}}}}}});
     // Pagination and search parameters are optional and scoped to the workspace.
-    for path in ["/api/v1/users","/api/v1/requests","/api/v1/volunteer/entries","/api/v1/positions","/api/v1/applications","/api/v1/interviews"] {
+    for path in ["/api/v1/users","/api/v1/requests","/api/v1/volunteer/entries","/api/v1/positions","/api/v1/applications","/api/v1/interviews","/api/v1/audit-events","/api/v1/terms/compliance","/api/v1/bulk-changes"] {
         let parameters=document["paths"][path]["get"]["parameters"].as_array_mut().expect("workspace parameter was installed");
         for (name,description) in [("page","One-based page number"),("page_size","Page size (maximum 100)")] {
             parameters.push(json!({"name":name,"in":"query","required":false,"description":description,"schema":{"type":"integer","minimum":1}}));
@@ -82,9 +82,17 @@ pub fn enrich(document: &mut Value) {
     for (path,parameters) in [
         ("/api/v1/users",vec![("q","Search text"),("sort","Sortable column or profile field"),("order","asc or desc")]),
         ("/api/v1/requests",vec![("q","Search text"),("status","Request status"),("view","Inbox view")]),
+        ("/api/v1/applications",vec![("sort","Application sort column"),("order","asc or desc"),("status","Application status"),("in_progress","true to show active applications")]),
+        ("/api/v1/volunteer/entries",vec![("sort","Volunteer entry sort column"),("order","asc or desc"),("event_id","Event UUID"),("mine","true for only my entries")]),
+        ("/api/v1/audit-events",vec![("sort","Audit sort column"),("order","asc or desc")]),
+        ("/api/v1/terms/compliance",vec![("sort","Compliance sort column"),("order","asc or desc")]),
+        ("/api/v1/bulk-changes",vec![("sort","Bulk history sort column"),("order","asc or desc")]),
     ] {
         let target=document["paths"][path]["get"]["parameters"].as_array_mut().unwrap();
-        for (name,description) in parameters { target.push(json!({"name":name,"in":"query","required":false,"description":description,"schema":{"type":"string"}})); }
+        for (name,description) in parameters {
+            let schema=match name {"event_id"=>json!({"type":"string","format":"uuid"}),"mine"|"in_progress"=>json!({"type":"boolean"}),_=>json!({"type":"string"})};
+            target.push(json!({"name":name,"in":"query","required":false,"description":description,"schema":schema}));
+        }
     }
     // Empty-body transitions are callable directly from Swagger without having
     // to invent a JSON object; they still require a session and CSRF token.
