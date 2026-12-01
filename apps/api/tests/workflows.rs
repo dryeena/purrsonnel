@@ -168,6 +168,12 @@ async fn custom_profile_fields_and_search_stay_with_their_workspace(db: PgPool) 
  let (status,first,_)=h.request("POST","/profile-fields",Some(&hr),definition.clone()).await;assert_eq!(status,StatusCode::OK,"{first}");
  let (status,second)=h.request_in_workspace("POST","/profile-fields",&hr,&ws.to_string(),definition).await;assert_eq!(status,StatusCode::OK,"{second}");assert_ne!(first["id"],second["id"]);
  let first_id=first["id"].as_str().unwrap();let second_id=second["id"].as_str().unwrap();
+ assert_eq!(h.request_in_workspace("PATCH",&format!("/profile-fields/{first_id}"),&hr,&ws.to_string(),json!({"show_on_people_page":false})).await.0,StatusCode::NOT_FOUND);
+ assert_eq!(h.request_in_workspace("PATCH",&format!("/profile-fields/{second_id}"),&hr,&ws.to_string(),json!({"show_on_people_page":false})).await.0,StatusCode::OK);
+ let(_,fields)=h.request_in_workspace("GET","/people-page-fields",&hr,&ws.to_string(),Value::Null).await;assert!(fields.as_array().unwrap().is_empty());
+ assert_eq!(h.request_in_workspace("PATCH",&format!("/profile-fields/{second_id}"),&hr,&ws.to_string(),json!({"show_on_people_page":true})).await.0,StatusCode::OK);
+ let(status,private)=h.request_in_workspace("POST","/profile-fields",&hr,&ws.to_string(),json!({"key":"private_note","label":"Private note","type":"text","visibility":"sensitive"})).await;assert_eq!(status,StatusCode::OK,"{private}");
+ assert_eq!(h.request_in_workspace("PATCH",&format!("/profile-fields/{}",private["id"].as_str().unwrap()),&hr,&ws.to_string(),json!({"show_on_people_page":true})).await.0,StatusCode::BAD_REQUEST);
  assert_eq!(h.request("PATCH",&format!("/users/{staff}/profile-fields"),Some(&hr),json!({"values":{(first_id):"FWA-only value"}})).await.0,StatusCode::OK);
  assert_eq!(h.request_in_workspace("PATCH",&format!("/users/{staff}/profile-fields"),&hr,&ws.to_string(),json!({"values":{(second_id):"NYFF-only value"}})).await.0,StatusCode::OK);
  assert_eq!(h.request_in_workspace("PATCH",&format!("/users/{staff}/profile-fields"),&hr,&ws.to_string(),json!({"values":{(first_id):"wrong workspace"}})).await.0,StatusCode::NOT_FOUND);
@@ -652,7 +658,7 @@ async fn legacy_directory_and_team_edits_do_not_reach_another_workspace(db: PgPo
   let response=h.router.clone().oneshot(Request::builder().uri(path).header("host","localhost:5173").body(Body::empty()).unwrap()).await.unwrap();
   assert_eq!(response.status(),StatusCode::OK,"{path}");
   let bytes=response.into_body().collect().await.unwrap().to_bytes();let body:Value=serde_json::from_slice(&bytes).unwrap();
-  if path=="/api-docs/openapi.json"{assert!(body["paths"]["/api/v1/schedules"]["get"].is_object());assert!(body["components"]["securitySchemes"]["csrf"].is_object());assert_eq!(body["paths"]["/api/v1/schedules/staff"]["get"]["parameters"][0]["name"],"department_id");assert!(body["paths"]["/api/v1/schedules"]["get"]["parameters"].as_array().unwrap().iter().any(|p|p["name"]=="X-Workspace-Id"));assert!(body["paths"]["/api/v1/schedules"]["post"]["requestBody"]["content"]["application/json"]["schema"]["properties"]["slots"].is_object());assert!(body["paths"]["/api/v1/workspaces"]["get"]["responses"]["200"]["content"]["application/json"]["schema"]["items"]["properties"]["role"].is_object());}
+  if path=="/api-docs/openapi.json"{assert!(body["paths"]["/api/v1/schedules"]["get"].is_object());assert!(body["components"]["securitySchemes"]["csrf"].is_object());assert_eq!(body["paths"]["/api/v1/schedules/staff"]["get"]["parameters"][0]["name"],"department_id");assert!(body["paths"]["/api/v1/schedules"]["get"]["parameters"].as_array().unwrap().iter().any(|p|p["name"]=="X-Workspace-Id"));assert!(body["paths"]["/api/v1/schedules"]["post"]["requestBody"]["content"]["application/json"]["schema"]["properties"]["slots"].is_object());assert!(body["paths"]["/api/v1/workspaces"]["get"]["responses"]["200"]["content"]["application/json"]["schema"]["items"]["properties"]["role"].is_object());assert_eq!(body["paths"]["/api/v1/profile-fields/{id}"]["patch"]["requestBody"]["content"]["application/json"]["schema"]["properties"]["show_on_people_page"]["type"],"boolean");}
   else {assert!(body["status"].is_string());}
  }
 }
@@ -938,6 +944,13 @@ async fn interview_finalization_updates_only_the_selected_workspace(db:PgPool){
  let volunteer=h.switch(&sys,"volunteer").await;let id=h.id("volunteer").await;assert_eq!(h.request("PATCH",&format!("/users/{id}/profile-fields"),Some(&volunteer),json!({"values":{field["id"].as_str().unwrap():"Maple"}})).await.0,StatusCode::OK);
  let hr=h.login().await;let(_,fields,_)=h.request("GET","/people-page-fields",Some(&hr),Value::Null).await;assert!(fields.as_array().unwrap().iter().any(|f|f["key"]=="nickname"));
  let(_,people,_)=h.request("GET","/users?q=Maple",Some(&hr),Value::Null).await;let person=people["items"].as_array().unwrap().iter().find(|p|p["id"]==id.to_string()).unwrap();assert_eq!(person["profile_fields"]["nickname"],"Maple");
+ let staff=h.id("staff").await;let field_id=field["id"].as_str().unwrap();
+ assert_eq!(h.request("PATCH",&format!("/users/{id}/profile-fields"),Some(&hr),json!({"values":{(field_id):"Tag Z"}})).await.0,StatusCode::OK);
+ assert_eq!(h.request("PATCH",&format!("/users/{staff}/profile-fields"),Some(&hr),json!({"values":{(field_id):"Tag A"}})).await.0,StatusCode::OK);
+ let(status,sorted,_)=h.request("GET",&format!("/users?q=Tag&sort=profile:{field_id}&order=asc"),Some(&hr),Value::Null).await;assert_eq!(status,StatusCode::OK,"{sorted}");
+ assert_eq!(sorted["items"][0]["id"],staff.to_string());assert_eq!(sorted["items"][1]["id"],id.to_string());
+ let(status,sorted,_)=h.request("GET",&format!("/users?q=Tag&sort=profile:{field_id}&order=desc"),Some(&hr),Value::Null).await;assert_eq!(status,StatusCode::OK,"{sorted}");
+ assert_eq!(sorted["items"][0]["id"],id.to_string());assert_eq!(sorted["items"][1]["id"],staff.to_string());
 }
 #[sqlx::test(migrations="./migrations")]async fn notification_read_is_recipient_only(db:PgPool){
  let h=Harness::new(db).await;let hr=h.login().await;let user=h.id("volunteer").await;let id:Uuid=sqlx::query_scalar("INSERT INTO notifications(recipient_user_id,type,payload_json) VALUES($1,'application_decision','{\"status\":\"approved\"}') RETURNING id").bind(user).fetch_one(&h.db).await.unwrap();

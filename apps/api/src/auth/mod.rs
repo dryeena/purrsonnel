@@ -226,6 +226,7 @@ pub async fn csrf(
             || path.starts_with("/api/v1/term-versions/")
             || path == "/api/v1/organization/tree"
             || path == "/api/v1/profile-fields"
+            || (req.method() == axum::http::Method::PATCH && path.strip_prefix("/api/v1/profile-fields/").is_some_and(|id| Uuid::parse_str(id).is_ok()))
             || path == "/api/v1/people-page-fields"
             || path == "/api/v1/permission-thresholds"
             || path == "/api/v1/levels"

@@ -26,6 +26,13 @@ import { BulkEdit } from './bulk-edit';
 import { Person } from './person-details';
 import { ProfileFieldManager } from './profile-field-manager';
 
+function profileValue(value: unknown) {
+  if (value === null || value === undefined || value === '') return '—';
+  if (typeof value === 'boolean') return value ? 'Yes' : 'No';
+  if (Array.isArray(value)) return value.join(', ');
+  return String(value);
+}
+
 export function People(incoming: { path?: string; q?: string; person?: string; self?: string }) {
   const me = useAuth();
   const params = new URLSearchParams(location.search);
@@ -226,7 +233,7 @@ export function People(incoming: { path?: string; q?: string; person?: string; s
                   <th>{sortLabel('verified_years', 'SERVICE')}</th>
                   <th>{sortLabel('status', 'STATUS')}</th>
                   {peopleFields?.map((field) => (
-                    <th key={field.id}>{field.label}</th>
+                    <th key={field.id}>{sortLabel(`profile:${field.id}`, field.label)}</th>
                   ))}
                   <th />
                 </tr>
@@ -289,9 +296,7 @@ export function People(incoming: { path?: string; q?: string; person?: string; s
                       <Status value={u.status} />
                     </td>
                     {peopleFields?.map((field) => (
-                      <td key={field.id}>
-                        {u.profile_fields?.[field.key] ?? <span class="muted">—</span>}
-                      </td>
+                      <td key={field.id}>{profileValue(u.profile_fields?.[field.key])}</td>
                     ))}
                     <td>
                       <button

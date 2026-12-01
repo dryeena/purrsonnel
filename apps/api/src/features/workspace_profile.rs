@@ -4,6 +4,7 @@ use axum::{
     Json,
 };
 use sea_orm::{ConnectionTrait, DbBackend, Statement, TransactionTrait};
+use serde::Deserialize;
 use serde_json::{json, Value};
 use uuid::Uuid;
 
@@ -95,6 +96,42 @@ pub async fn create_field(
     .await?;
     tx.commit().await?;
     Ok(Json(json!({"id":id})))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ColumnVisibility {
+    show_on_people_page: bool,
+}
+
+/// Change the directory column without changing the field's privacy or values.
+pub async fn update_column(
+    State(state): State<AppState>,
+    actor: WorkspacePrincipal,
+    Path(id): Path<Uuid>,
+    Json(body): Json<ColumnVisibility>,
+) -> Result<Json<Value>> {
+    actor.require(&state, "people.bulk_update", None).await?;
+    let tx = state.db.begin().await?;
+    let row = tx.query_one(sql("SELECT visibility,show_on_people_page FROM profile_field_definitions WHERE id=$1 AND workspace_id=$2 AND active FOR UPDATE",vec![id.into(),actor.workspace_id.into()])).await?.ok_or_else(ApiError::missing)?;
+    if body.show_on_people_page && row.try_get::<String>("", "visibility")? != "personnel" {
+        return Err(ApiError::bad(
+            "Only fields visible to personnel can appear in the People table",
+        ));
+    }
+    let before: bool = row.try_get("", "show_on_people_page")?;
+    tx.execute(sql("UPDATE profile_field_definitions SET show_on_people_page=$3 WHERE id=$1 AND workspace_id=$2",vec![id.into(),actor.workspace_id.into(),body.show_on_people_page.into()])).await?;
+    super::audit_workspace(
+        &tx,
+        &actor,
+        "profile_field.column_updated",
+        "profile_field",
+        id,
+        json!({"before":before,"show_on_people_page":body.show_on_people_page}),
+    )
+    .await?;
+    tx.commit().await?;
+    Ok(Json(json!({"ok":true})))
 }
 
 pub async fn profile(

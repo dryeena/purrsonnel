@@ -35,6 +35,7 @@ pub fn router(s:AppState)->Router {
  .route("/departments/{id}",get(detail::department).patch(workspace_teams::department)).route("/divisions/{id}",axum::routing::patch(workspace_teams::division))
  .route("/departments/{id}/members",get(workspace_teams::members)).route("/departments/{id}/members/{user}",axum::routing::patch(workspace_teams::member_activity))
  .route("/profile-fields",get(workspace_profile::fields).post(workspace_profile::create_field))
+ .route("/profile-fields/{id}",axum::routing::patch(workspace_profile::update_column))
  .route("/people-page-fields",get(workspace_profile::people_page_fields))
  .route("/users/{id}/profile-fields",get(workspace_profile::profile).patch(workspace_profile::update_profile)).route("/users/{id}/export",get(detail::export_person))
  .route("/permission-grants",get(workspace_permissions::grants).post(workspace_permissions::grant)).route("/permission-grants/{id}",axum::routing::delete(workspace_permissions::revoke))
