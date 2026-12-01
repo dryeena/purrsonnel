@@ -17,58 +17,61 @@ export function PermissionManager() {
       title="Permissions by personnel rank"
       description="Choose the minimum personnel level for each permission."
     >
-      <p class="small-note">
-        Active people at or above the selected rank receive the permission in this workspace. System
-        administrator access is managed separately. Only a system administrator may set the minimum
-        rank for settings access; it has no rank by default.
-      </p>
-      <Form
-        fields={[
-          {
-            name: 'permission',
-            label: 'Permission',
-            type: 'select',
-            required: true,
-            options: data?.permissions
-              .filter(
-                (permission: string) => permission !== 'settings.manage' || me.user.is_system_admin,
-              )
-              .map((permission: string) => ({ value: permission, label: humanize(permission) })),
-          },
-          {
-            name: 'minimum_rank',
-            label: 'Minimum personnel level',
-            type: 'select',
-            options: org?.levels.map((level: Row) => ({
-              value: String(level.rank),
-              label: `${level.label} · rank ${level.rank}`,
-            })),
-            help: 'Leave blank to remove the rank-based permission.',
-          },
-        ]}
-        submit="Save permission"
-        onSubmit={async (body) => {
-          await api('/permission-thresholds', 'PUT', {
-            permission: body.permission,
-            minimum_rank: body.minimum_rank ? Number(body.minimum_rank) : null,
-          });
-          refresh();
-        }}
-      />
-      <div class="setting-list">
-        {thresholds?.map((threshold) => {
-          const level = org?.levels.find((item: Row) => item.rank === threshold.minimum_rank);
-          return (
-            <div key={threshold.permission}>
-              <span>{humanize(threshold.permission)}</span>
-              <Badge>
-                {level?.label || 'Custom threshold'} · rank {threshold.minimum_rank} and above
-              </Badge>
-            </div>
-          );
-        })}
+      <div class="setting-content">
+        <p class="small-note">
+          Active people at or above the selected rank receive the permission in this workspace.
+          System administrator access is managed separately. Only a system administrator may set the
+          minimum rank for settings access; it has no rank by default.
+        </p>
+        <Form
+          fields={[
+            {
+              name: 'permission',
+              label: 'Permission',
+              type: 'select',
+              required: true,
+              options: data?.permissions
+                .filter(
+                  (permission: string) =>
+                    permission !== 'settings.manage' || me.user.is_system_admin,
+                )
+                .map((permission: string) => ({ value: permission, label: humanize(permission) })),
+            },
+            {
+              name: 'minimum_rank',
+              label: 'Minimum personnel level',
+              type: 'select',
+              options: org?.levels.map((level: Row) => ({
+                value: String(level.rank),
+                label: `${level.label} · rank ${level.rank}`,
+              })),
+              help: 'Leave blank to remove the rank-based permission.',
+            },
+          ]}
+          submit="Save permission"
+          onSubmit={async (body) => {
+            await api('/permission-thresholds', 'PUT', {
+              permission: body.permission,
+              minimum_rank: body.minimum_rank ? Number(body.minimum_rank) : null,
+            });
+            refresh();
+          }}
+        />
+        <div class="setting-list">
+          {thresholds?.map((threshold) => {
+            const level = org?.levels.find((item: Row) => item.rank === threshold.minimum_rank);
+            return (
+              <div key={threshold.permission}>
+                <span>{humanize(threshold.permission)}</span>
+                <Badge>
+                  {level?.label || 'Custom threshold'} · rank {threshold.minimum_rank} and above
+                </Badge>
+              </div>
+            );
+          })}
+        </div>
+        {error && <p class="error-box">{error}</p>}
       </div>
-      {error && <p class="error-box">{error}</p>}
     </Panel>
   );
 }

@@ -30,6 +30,7 @@ impl MigratorTrait for Migrator {
    Box::new(SqlMigration{name:"m20261129_000013_optional_settings_permission",sql:include_str!("../migrations/0013_optional_settings_permission.sql")}),
    Box::new(SqlMigration{name:"m20261129_000014_hr_rank_permissions",sql:include_str!("../migrations/0014_hr_rank_permissions.sql")}),
    Box::new(SqlMigration{name:"m20261129_000015_reuse_hr_personnel_level",sql:include_str!("../migrations/0015_reuse_hr_personnel_level.sql")}),
+   Box::new(SqlMigration{name:"m20261130_000016_workspace_skills",sql:include_str!("../migrations/0016_workspace_skills.sql")}),
   ]
  }
 }

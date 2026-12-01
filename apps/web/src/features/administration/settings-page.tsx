@@ -5,9 +5,13 @@ import { useData } from '../../hooks/use-data';
 import { useAuth } from '../../lib/auth';
 import { refresh } from '../../lib/events';
 import { can } from '../../lib/permissions';
+import { humanize } from '../../lib/text';
 import { api } from '../../services/api-client';
 import type { Row } from '../../types/api';
 import { LevelManager, PermissionManager } from '../configuration';
+import { ProfileFieldManager } from '../people';
+
+import { SettingsEditDialog } from './settings-edit-dialog';
 
 export function Settings(_: { path?: string }) {
   const me = useAuth();
@@ -16,7 +20,14 @@ export function Settings(_: { path?: string }) {
   );
   const { data: org } = useData<Row>('/organization/tree');
   const { data: events } = useData<Row[]>(can(me, 'settings.manage') ? '/events' : null);
+  const { data: questions } = useData<Row[]>(
+    can(me, 'settings.manage') ? '/default-questions' : null,
+  );
   const [add, setAdd] = useState('');
+  const [editing, setEditing] = useState<{
+    kind: 'event' | 'level' | 'question';
+    item: Row;
+  } | null>(null);
   if (!can(me, 'settings.manage'))
     return <ErrorBox message="Settings are available to system administrators." />;
   return (
@@ -36,6 +47,13 @@ export function Settings(_: { path?: string }) {
               <div key={l.id}>
                 <span>{l.label}</span>
                 <Badge>Rank {l.rank}</Badge>
+                <button
+                  type="button"
+                  class="button secondary small-button"
+                  onClick={() => setEditing({ kind: 'level', item: l })}
+                >
+                  Edit {l.label}
+                </button>
               </div>
             ))}
           </div>
@@ -66,7 +84,8 @@ export function Settings(_: { path?: string }) {
               fields.map((f) => (
                 <div key={f.id}>
                   <span>{f.label}</span>
-                  <Badge>{f.type}</Badge>
+                  <Badge>{humanize(f.type)}</Badge>
+                  <ProfileFieldManager field={f} />
                 </div>
               ))
             ) : (
@@ -100,6 +119,13 @@ export function Settings(_: { path?: string }) {
                     </span>
                     <button
                       type="button"
+                      class="button secondary small-button"
+                      onClick={() => setEditing({ kind: 'event', item: event })}
+                    >
+                      Edit {event.name}
+                    </button>
+                    <button
+                      type="button"
                       class="text-link"
                       onClick={async () => {
                         await api(`/events/${event.id}`, 'PATCH', { active: !event.active });
@@ -124,6 +150,20 @@ export function Settings(_: { path?: string }) {
         >
           <div class="setting-content">
             <p>Existing application forms stay unchanged when new defaults are added.</p>
+            <div class="setting-list">
+              {questions?.map((question) => (
+                <div key={question.id}>
+                  <span>{question.label}</span>
+                  <button
+                    type="button"
+                    class="button secondary small-button"
+                    onClick={() => setEditing({ kind: 'question', item: question })}
+                  >
+                    Edit {question.label}
+                  </button>
+                </div>
+              ))}
+            </div>
             <button type="button" class="button secondary" onClick={() => setAdd('question')}>
               Add default question
               <Icon name="plus" size={16} />
@@ -131,6 +171,14 @@ export function Settings(_: { path?: string }) {
           </div>
         </Panel>
       </div>
+      {editing && (
+        <SettingsEditDialog
+          kind={editing.kind}
+          item={editing.item}
+          systemAdmin={!!me.user.is_system_admin}
+          onClose={() => setEditing(null)}
+        />
+      )}
       <div class="settings-grid settings-extra">
         <LevelManager />
         <PermissionManager />
@@ -192,7 +240,7 @@ export function Settings(_: { path?: string }) {
                             'url',
                           ]
                         : ['text', 'textarea', 'number', 'date', 'boolean', 'url']
-                      ).map((v) => ({ value: v, label: v })),
+                      ).map((v) => ({ value: v, label: humanize(v) })),
                     },
                     ...(add === 'field'
                       ? [

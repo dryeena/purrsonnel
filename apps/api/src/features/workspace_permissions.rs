@@ -46,6 +46,27 @@ pub async fn create_level(
     Ok(Json(json!({"id":id})))
 }
 
+pub async fn update_level(
+    State(state): State<AppState>, actor: WorkspacePrincipal, Path(id): Path<Uuid>, Json(body): Json<Level>,
+) -> Result<Json<Value>> {
+    actor.require(&state,"settings.manage",None).await?;
+    validation::text(&body.label,80)?; validation::text(&body.slug,80)?;
+    if !(1..=1000).contains(&body.rank) { return Err(ApiError::bad("Rank must be 1–1000")); }
+    let tx=state.db.begin().await?;
+    let row=tx.query_one(sql("SELECT rank FROM personnel_levels WHERE id=$1 AND workspace_id=$2 FOR UPDATE",vec![id.into(),actor.workspace_id.into()])).await?.ok_or_else(ApiError::missing)?;
+    let old_rank:i32=row.try_get_by_index(0)?;
+    if old_rank!=body.rank {
+        let admin:bool=tx.query_one(sql("SELECT EXISTS(SELECT 1 FROM system_administrators WHERE user_id=$1)",vec![actor.id.into()])).await?.ok_or_else(ApiError::forbidden)?.try_get_by_index(0)?;
+        if !admin { return Err(ApiError::forbidden()); }
+    }
+    let duplicate:bool=tx.query_one(sql("SELECT EXISTS(SELECT 1 FROM personnel_levels WHERE workspace_id=$1 AND id<>$2 AND (rank=$3 OR slug=$4))",vec![actor.workspace_id.into(),id.into(),body.rank.into(),body.slug.clone().into()])).await?.ok_or_else(ApiError::missing)?.try_get_by_index(0)?;
+    if duplicate { return Err(ApiError::bad("That rank or identifier is already in use")); }
+    tx.execute(sql("UPDATE personnel_levels SET label=$3,slug=$4,rank=$5 WHERE id=$1 AND workspace_id=$2",vec![id.into(),actor.workspace_id.into(),body.label.clone().into(),body.slug.into(),body.rank.into()])).await?;
+    if old_rank!=body.rank { tx.execute(sql("UPDATE workspace_permission_thresholds SET minimum_rank=$3 WHERE workspace_id=$1 AND minimum_rank=$2",vec![actor.workspace_id.into(),old_rank.into(),body.rank.into()])).await?; }
+    super::audit_workspace(&tx,&actor,"level.updated","personnel_level",id,json!({"label":body.label,"old_rank":old_rank,"rank":body.rank})).await?;
+    tx.commit().await?; Ok(Json(json!({"ok":true})))
+}
+
 pub async fn map_level(
     State(state): State<AppState>,
     actor: WorkspacePrincipal,

@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor } from '@testing-library/preact';
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/preact';
 import { afterEach, expect, it, vi } from 'vitest';
 
 import { ProfileFieldManager } from '../src/features/people/profile-field-manager';
@@ -7,6 +7,51 @@ import { setWorkspace } from '../src/services/api-client';
 afterEach(() => {
   setWorkspace('');
   vi.unstubAllGlobals();
+});
+
+it('edits an existing field while keeping its type and values', async () => {
+  const fetcher = vi.fn().mockImplementation((_path: string, init: RequestInit) =>
+    Promise.resolve(
+      new Response(
+        init.method === 'GET'
+          ? JSON.stringify([
+              {
+                id: 'field-1',
+                key: 'area',
+                label: 'Area',
+                type: 'single_select',
+                choices_json: ['Gaming', 'Panels'],
+                active: true,
+                visibility: 'personnel',
+                editable_by: 'hr',
+                show_on_people_page: true,
+              },
+            ])
+          : '{"ok":true}',
+      ),
+    ),
+  );
+  vi.stubGlobal('fetch', fetcher);
+  render(<ProfileFieldManager />);
+  fireEvent.click(screen.getByRole('button', { name: 'Edit profile fields' }));
+  fireEvent.click(await screen.findByRole('button', { name: 'Edit Area' }));
+  const editor = within(screen.getByRole('region', { name: 'Edit Area' }));
+  fireEvent.input(editor.getByLabelText(/Field name/), { target: { value: 'Preferred area' } });
+  fireEvent.input(editor.getByLabelText('Dropdown choices, one per line'), {
+    target: { value: 'Gaming\nPanels\nVendors' },
+  });
+  fireEvent.click(editor.getByRole('button', { name: 'Save field' }));
+  await waitFor(() =>
+    expect(
+      fetcher.mock.calls.some(
+        ([path, init]) =>
+          path === '/api/v1/profile-fields/field-1' &&
+          init.method === 'PATCH' &&
+          JSON.parse(init.body).label === 'Preferred area' &&
+          JSON.parse(init.body).choices.includes('Vendors'),
+      ),
+    ).toBe(true),
+  );
 });
 
 it('creates a searchable dropdown in the selected workspace', async () => {

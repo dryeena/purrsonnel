@@ -1,6 +1,7 @@
 pub mod people;
 pub mod people_workspace_edit;
 pub mod workspace_profile;
+pub mod workspace_skills;
 pub mod workspace_permissions;
 pub mod workspace_teams;
 pub mod workspace_lists;

@@ -187,6 +187,55 @@ async fn custom_profile_fields_and_search_stay_with_their_workspace(db: PgPool) 
 }
 
 #[sqlx::test(migrations="./migrations")]
+async fn profile_definition_edits_preserve_values_and_privacy(db: PgPool) {
+ let h=Harness::new(db).await; let hr=h.login().await; let person=h.id("staff").await;
+ let (status,field,_)=h.request("POST","/profile-fields",Some(&hr),json!({"key":"edit_choice","label":"Original","type":"single_select","choices":["A","B"],"visibility":"personnel","show_on_people_page":true})).await;
+ assert_eq!(status,StatusCode::OK,"{field}"); let id=field["id"].as_str().unwrap();
+ assert_eq!(h.request("PATCH",&format!("/users/{person}/profile-fields"),Some(&hr),json!({"values":{(id):"A"}})).await.0,StatusCode::OK);
+ assert_eq!(h.request("PATCH",&format!("/profile-fields/{id}"),Some(&hr),json!({"choices":["B"]})).await.0,StatusCode::BAD_REQUEST);
+ assert_eq!(h.request("PATCH",&format!("/profile-fields/{id}"),Some(&hr),json!({"visibility":"sensitive"})).await.0,StatusCode::BAD_REQUEST);
+ assert_eq!(h.request("PATCH",&format!("/profile-fields/{id}"),Some(&hr),json!({"type":"boolean"})).await.0,StatusCode::BAD_REQUEST);
+ assert_eq!(h.request("PATCH",&format!("/profile-fields/{id}"),Some(&hr),json!({"label":"Renamed","choices":["A","C"],"visibility":"sensitive","editable_by":"self","show_on_people_page":false})).await.0,StatusCode::OK);
+ let (_,fields,_)=h.request("GET","/profile-fields",Some(&hr),Value::Null).await;
+ let edited=fields.as_array().unwrap().iter().find(|f|f["id"]==id).unwrap();
+ assert_eq!(edited["label"],"Renamed");assert_eq!(edited["choices_json"],json!(["A","C"]));assert_eq!(edited["visibility"],"sensitive");
+ let value:Value=sqlx::query_scalar("SELECT value_json FROM profile_field_values WHERE user_id=$1 AND definition_id=$2::text::uuid").bind(person).bind(id).fetch_one(&h.db).await.unwrap();assert_eq!(value,"A");
+}
+
+#[sqlx::test(migrations="./migrations")]
+async fn settings_records_are_editable_and_workspace_scoped(db: PgPool) {
+ let h=Harness::new(db).await;let base=h.login().await;let sys=h.switch(&base,"sys").await;
+ let (status,event,_)=h.request("POST","/events",Some(&sys),json!({"name":"Mistake","year":2026,"starts_at":"2026-06-01T10:00:00Z","ends_at":"2026-06-01T11:00:00Z","active":true})).await;assert_eq!(status,StatusCode::OK,"{event}");
+ let id=event["id"].as_str().unwrap();
+ assert_eq!(h.request("PATCH",&format!("/events/{id}"),Some(&sys),json!({"name":"Corrected","year":2027,"starts_at":null,"ends_at":null})).await.0,StatusCode::OK);
+ let row:(String,i32,Option<chrono::DateTime<chrono::Utc>>)=sqlx::query_as("SELECT name,year,starts_at FROM event_editions WHERE id=$1::text::uuid").bind(id).fetch_one(&h.db).await.unwrap();assert_eq!(row,("Corrected".into(),2027,None));
+ let(status,level,_)=h.request("POST","/levels",Some(&sys),json!({"label":"Temp","slug":"temp","rank":44})).await;assert_eq!(status,StatusCode::OK,"{level}");
+ let id=level["id"].as_str().unwrap();assert_eq!(h.request("PATCH",&format!("/levels/{id}"),Some(&sys),json!({"label":"Correct level","slug":"correct","rank":45})).await.0,StatusCode::OK);
+ let(status,q,_)=h.request("POST","/default-questions",Some(&sys),json!({"key":"temporary","label":"Original","type":"text","required":false,"sensitive":false})).await;assert_eq!(status,StatusCode::OK,"{q}");
+ let id=q["id"].as_str().unwrap();assert_eq!(h.request("PATCH",&format!("/default-questions/{id}"),Some(&sys),json!({"key":"corrected","label":"Corrected","type":"number","required":true,"sensitive":true})).await.0,StatusCode::OK);
+ let (_,questions,_)=h.request("GET","/default-questions",Some(&sys),Value::Null).await;assert!(questions.as_array().unwrap().iter().any(|q|q["key"]=="corrected"&&q["sensitive"]==true));
+ let ws:Uuid=sqlx::query_scalar("INSERT INTO workspaces(name) VALUES('Other') RETURNING id").fetch_one(&h.db).await.unwrap();
+ assert_eq!(h.request_in_workspace("PATCH",&format!("/default-questions/{id}"),&sys,&ws.to_string(),json!({"key":"wrong","label":"Wrong","type":"text","required":false,"sensitive":false})).await.0,StatusCode::NOT_FOUND);
+}
+
+#[sqlx::test(migrations="./migrations")]
+async fn skills_and_person_exports_are_isolated_for_shared_people(db:PgPool) {
+ let h=Harness::new(db).await;let hr=h.login().await;let actor=h.id("hr").await;let staff=h.id("staff").await;
+ let ws:Uuid=sqlx::query_scalar("INSERT INTO workspaces(name) VALUES('NYFF') RETURNING id").fetch_one(&h.db).await.unwrap();
+ sqlx::query("INSERT INTO workspace_memberships(workspace_id,user_id,role) VALUES($1,$2,'hr'),($1,$3,'member')").bind(ws).bind(actor).bind(staff).execute(&h.db).await.unwrap();
+ sqlx::query("INSERT INTO workspace_permission_thresholds(workspace_id,permission,minimum_rank) VALUES($1,'people.read_sensitive',10),('00000000-0000-4000-8000-000000000001','people.read_sensitive',10) ON CONFLICT DO NOTHING").bind(ws).execute(&h.db).await.unwrap();
+ let(status,skill)=h.request_in_workspace("POST","/skills",&hr,&ws.to_string(),json!({"name":"NYFF only"})).await;assert_eq!(status,StatusCode::OK,"{skill}");let id=skill["id"].as_str().unwrap();
+ assert_eq!(h.request("PUT",&format!("/users/{staff}/skills/{id}"),Some(&hr),json!({})).await.0,StatusCode::NOT_FOUND);
+ assert_eq!(h.request_in_workspace("PUT",&format!("/users/{staff}/skills/{id}"),&hr,&ws.to_string(),json!({})).await.0,StatusCode::OK);
+ let (_,fwa,_)=h.request("GET",&format!("/users/{staff}"),Some(&hr),Value::Null).await;
+ let (_,nyff)=h.request_in_workspace("GET",&format!("/users/{staff}"),&hr,&ws.to_string(),Value::Null).await;
+ assert!(!fwa["skills"].to_string().contains("NYFF only"));assert!(nyff["skills"].to_string().contains("NYFF only"));
+ let (_,export)=h.request_in_workspace("GET",&format!("/users/{staff}/export"),&hr,&ws.to_string(),Value::Null).await;
+ assert!(export["directory"]["skills"].to_string().contains("NYFF only"));assert!(!export.to_string().contains("Guest support"));
+ let (_,export,_)=h.request("GET",&format!("/users/{staff}/export"),Some(&hr),Value::Null).await;assert!(!export.to_string().contains("NYFF only"));
+}
+
+#[sqlx::test(migrations="./migrations")]
 async fn workspace_hr_ordinary_access_follows_rank_thresholds(db: PgPool) {
  let h=Harness::new(db).await; let base=h.login().await; let hr_id=h.id("hr").await;
  let workspace=Uuid::parse_str("00000000-0000-4000-8000-000000000001").unwrap();

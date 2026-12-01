@@ -182,12 +182,14 @@ export function Form({
   submit = 'Save changes',
   children,
   draft = false,
+  onCancel,
 }: {
   fields: FieldSpec[];
   onSubmit: (values: Row) => Promise<void>;
   submit?: string;
   children?: ComponentChildren;
   draft?: boolean;
+  onCancel?: () => void;
 }) {
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
@@ -273,6 +275,18 @@ export function Form({
         </div>
       )}
       <div class="form-footer">
+        {onCancel && (
+          <button
+            type="button"
+            class="button secondary"
+            disabled={busy}
+            onClick={() => {
+              if (!dirty || window.confirm('Discard the unsaved changes in this form?')) onCancel();
+            }}
+          >
+            Cancel
+          </button>
+        )}
         {saved && (
           <span class="saved-note" role="status">
             <Icon name="check" size={15} />

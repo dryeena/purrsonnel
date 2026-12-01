@@ -19,11 +19,18 @@ fn sql(query: &str, values: Vec<sea_orm::Value>) -> Statement {
     Statement::from_sql_and_values(DbBackend::Postgres, query, values)
 }
 
+async fn require_field_management(state: &AppState, actor: &WorkspacePrincipal) -> Result<()> {
+    if actor.require(state, "people.bulk_update", None).await.is_err() {
+        actor.require(state, "settings.manage", None).await?;
+    }
+    Ok(())
+}
+
 pub async fn fields(
     State(state): State<AppState>,
     actor: WorkspacePrincipal,
 ) -> Result<Json<Value>> {
-    actor.require(&state, "people.bulk_update", None).await?;
+    require_field_management(&state, &actor).await?;
     let rows = state.db.query_all(sql("SELECT to_jsonb(f) FROM profile_field_definitions f WHERE workspace_id=$1 ORDER BY display_order,label,id", vec![actor.workspace_id.into()])).await?;
     let values: Vec<Value> = rows
         .into_iter()
@@ -50,7 +57,7 @@ pub async fn create_field(
     actor: WorkspacePrincipal,
     Json(body): Json<Field>,
 ) -> Result<Json<Value>> {
-    actor.require(&state, "people.bulk_update", None).await?;
+    require_field_management(&state, &actor).await?;
     validation::text(&body.key, 60)?;
     validation::text(&body.label, 120)?;
     if ![
@@ -101,33 +108,72 @@ pub async fn create_field(
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ColumnVisibility {
-    show_on_people_page: bool,
+    show_on_people_page: Option<bool>,
+    label: Option<String>,
+    key: Option<String>,
+    visibility: Option<String>,
+    editable_by: Option<String>,
+    choices: Option<Value>,
+    #[serde(rename = "type")]
+    field_type: Option<String>,
+    max_length: Option<u32>,
 }
 
-/// Change the directory column without changing the field's privacy or values.
+/// Edit a definition without changing its identity, type, or existing answers.
 pub async fn update_column(
     State(state): State<AppState>,
     actor: WorkspacePrincipal,
     Path(id): Path<Uuid>,
     Json(body): Json<ColumnVisibility>,
 ) -> Result<Json<Value>> {
-    actor.require(&state, "people.bulk_update", None).await?;
+    require_field_management(&state, &actor).await?;
     let tx = state.db.begin().await?;
-    let row = tx.query_one(sql("SELECT visibility,show_on_people_page FROM profile_field_definitions WHERE id=$1 AND workspace_id=$2 AND active FOR UPDATE",vec![id.into(),actor.workspace_id.into()])).await?.ok_or_else(ApiError::missing)?;
-    if body.show_on_people_page && row.try_get::<String>("", "visibility")? != "personnel" {
+    let row = tx.query_one(sql("SELECT key,label,type,choices_json,visibility,editable_by,show_on_people_page,validation_json FROM profile_field_definitions WHERE id=$1 AND workspace_id=$2 AND active FOR UPDATE",vec![id.into(),actor.workspace_id.into()])).await?.ok_or_else(ApiError::missing)?;
+    let label = body.label.unwrap_or(row.try_get("", "label")?);
+    let visibility = body.visibility.unwrap_or(row.try_get("", "visibility")?);
+    let editable = body.editable_by.unwrap_or(row.try_get("", "editable_by")?);
+    let show = body.show_on_people_page.unwrap_or(row.try_get("", "show_on_people_page")?);
+    let choices = body.choices.unwrap_or(row.try_get("", "choices_json")?);
+    let key = body.key.unwrap_or(row.try_get("", "key")?);
+    let kind = body.field_type.unwrap_or(row.try_get("", "type")?);
+    let mut rules: Value = row.try_get("", "validation_json")?;
+    if let Some(max) = body.max_length {
+        if !(1..=10000).contains(&max) { return Err(ApiError::bad("Maximum length must be between 1 and 10000")); }
+        rules["max_length"] = json!(max);
+    }
+    if !["text", "number", "date", "boolean", "single_select", "multi_select", "url"].contains(&kind.as_str()) {
+        return Err(ApiError::bad("Unsupported profile field type"));
+    }
+    validation::text(&label, 120)?;
+    if !["self", "personnel", "sensitive"].contains(&visibility.as_str()) || !["self", "hr"].contains(&editable.as_str()) {
+        return Err(ApiError::bad("Invalid visibility or editing policy"));
+    }
+    if show && visibility != "personnel" {
         return Err(ApiError::bad(
             "Only fields visible to personnel can appear in the People table",
         ));
     }
-    let before: bool = row.try_get("", "show_on_people_page")?;
-    tx.execute(sql("UPDATE profile_field_definitions SET show_on_people_page=$3 WHERE id=$1 AND workspace_id=$2",vec![id.into(),actor.workspace_id.into(),body.show_on_people_page.into()])).await?;
+    let schema = json!([{"key":key,"label":label,"type":kind,"options":choices,"max_length":rules["max_length"].as_u64().unwrap_or(4000)}]);
+    validation::validate_schema(&schema)?;
+    let duplicate:bool=tx.query_one(sql("SELECT EXISTS(SELECT 1 FROM profile_field_definitions WHERE workspace_id=$1 AND id<>$2 AND key=$3)",vec![actor.workspace_id.into(),id.into(),key.clone().into()])).await?.ok_or_else(ApiError::missing)?.try_get_by_index(0)?;
+    if duplicate { return Err(ApiError::bad("That field identifier is already in use")); }
+    // Removing a choice must never silently invalidate somebody's saved answer.
+    {
+        let values = tx.query_all(sql("SELECT value_json FROM profile_field_values WHERE definition_id=$1", vec![id.into()])).await?;
+        for value in values {
+            let mut answers = json!({});
+            answers[&key] = value.try_get_by_index::<Value>(0)?;
+            validation::validate_answers(&schema, &answers).map_err(|_| ApiError::bad("Existing answers do not fit these settings; update those answers first"))?;
+        }
+    }
+    tx.execute(sql("UPDATE profile_field_definitions SET label=$3,visibility=$4,editable_by=$5,choices_json=$6,show_on_people_page=$7,type=$8,validation_json=$9,key=$10 WHERE id=$1 AND workspace_id=$2",vec![id.into(),actor.workspace_id.into(),label.into(),visibility.into(),editable.into(),choices.into(),show.into(),kind.into(),rules.into(),key.into()])).await?;
     super::audit_workspace(
         &tx,
         &actor,
-        "profile_field.column_updated",
+        "profile_field.updated",
         "profile_field",
         id,
-        json!({"before":before,"show_on_people_page":body.show_on_people_page}),
+        json!({"show_on_people_page":show}),
     )
     .await?;
     tx.commit().await?;
@@ -173,7 +219,7 @@ pub async fn update_profile(
     }
     let tx = state.db.begin().await?;
     for (field, value) in body.values {
-        let row = tx.query_one(sql("SELECT key,label,type,choices_json,visibility,editable_by,validation_json FROM profile_field_definitions WHERE id=$1 AND workspace_id=$2 AND active",vec![field.into(),actor.workspace_id.into()])).await?.ok_or_else(ApiError::missing)?;
+        let row = tx.query_one(sql("SELECT key,label,type,choices_json,visibility,editable_by,validation_json FROM profile_field_definitions WHERE id=$1 AND workspace_id=$2 AND active FOR SHARE",vec![field.into(),actor.workspace_id.into()])).await?.ok_or_else(ApiError::missing)?;
         if person != actor.id || row.try_get::<String>("", "editable_by")? != "self" {
             actor.person(&state, person, "people.edit").await?;
         }

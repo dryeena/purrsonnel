@@ -295,6 +295,11 @@ pub async fn execute(
         ));
     }
     let operation: Value = job.try_get("", "operation_json")?;
+    if operation["field"] == "profile_field" {
+        let field = Uuid::parse_str(operation["field_id"].as_str().unwrap_or(""))
+            .map_err(|_| ApiError::bad("Choose a profile field"))?;
+        tx.query_one(sql("SELECT id FROM profile_field_definitions WHERE id=$1 AND workspace_id=$2 AND active FOR SHARE", vec![field.into(), actor.workspace_id.into()])).await?.ok_or_else(ApiError::missing)?;
+    }
     let definition = validate_operation(&tx, actor.workspace_id, &operation).await?;
     if operation["field"] == "personnel_level_id" {
         let level = Uuid::parse_str(operation["value"].as_str().unwrap_or(""))

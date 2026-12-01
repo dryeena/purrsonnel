@@ -35,8 +35,10 @@ pub async fn document()->Json<serde_json::Value>{
   ("/api/v1/divisions","get","List divisions"),("/api/v1/divisions","post","Create division"),("/api/v1/divisions/{id}","patch","Edit division"),
   ("/api/v1/people-page-fields","get","Directory profile fields"),("/api/v1/profile-fields","get","Profile definitions"),("/api/v1/profile-fields","post","Create profile definition"),("/api/v1/profile-fields/{id}","patch","Show or hide a profile field in the People table"),
   ("/api/v1/users/{id}/profile-fields","get","Person profile fields"),("/api/v1/users/{id}/profile-fields","patch","Update profile fields"),("/api/v1/users/{id}/directs","get","Direct reports"),
+  ("/api/v1/skills","get","Workspace skill catalog"),("/api/v1/skills","post","Create a skill"),("/api/v1/users/{id}/skills/{skill}","put","Assign a skill"),("/api/v1/users/{id}/skills/{skill}","delete","Remove a skill"),
+  ("/api/v1/default-questions","get","Default application questions"),("/api/v1/default-questions","post","Create a default question"),("/api/v1/default-questions/{id}","patch","Edit a default question"),
   ("/api/v1/users/{id}/service-years","get","Service years"),("/api/v1/users/{id}/export","get","Export person record"),
-  ("/api/v1/levels","get","Personnel levels"),("/api/v1/levels","post","Create personnel level"),("/api/v1/position-levels/{id}","patch","Map position level"),
+  ("/api/v1/levels","get","Personnel levels"),("/api/v1/levels","post","Create personnel level"),("/api/v1/levels/{id}","patch","Edit personnel level"),("/api/v1/position-levels/{id}","patch","Map position level"),
   ("/api/v1/permission-grants","get","List permission grants"),("/api/v1/permission-grants","post","Grant permission"),("/api/v1/permission-grants/{id}","delete","Revoke permission"),
   ("/api/v1/terms","get","List policies"),("/api/v1/terms","post","Create policy"),("/api/v1/terms/compliance","get","Policy compliance"),("/api/v1/terms/{id}/versions","post","Create policy version"),("/api/v1/terms/{id}/publish","post","Publish policy"),("/api/v1/term-versions/{id}/sign","post","Sign policy"),
   ("/api/v1/volunteer/entries","post","Create volunteer entry"),("/api/v1/volunteer/entries/{id}","get","Volunteer entry"),("/api/v1/volunteer/entries/{id}","patch","Edit volunteer entry"),("/api/v1/volunteer/entries/{id}/submit","post","Submit volunteer entry"),("/api/v1/volunteer/entries/{id}/withdraw","post","Withdraw volunteer entry"),("/api/v1/volunteer/entries/{id}/approval-qr","post","Create approval code"),
@@ -49,7 +51,7 @@ pub async fn document()->Json<serde_json::Value>{
  ];
  for (path,method,summary) in endpoints {
   let mut operation=serde_json::json!({"summary":summary,"security":[{"session":[]}],"responses":{"200":{"description":"Successful response"},"400":{"description":"Invalid request"},"401":{"description":"Authentication required"},"403":{"description":"Permission denied"}}});
-  let parameters:Vec<_>=["id","workspace","user"].into_iter().filter(|name|path.contains(&format!("{{{name}}}"))).map(|name|serde_json::json!({"name":name,"in":"path","required":true,"schema":{"type":"string","format":"uuid"}})).collect();
+  let parameters:Vec<_>=["id","workspace","user","skill"].into_iter().filter(|name|path.contains(&format!("{{{name}}}"))).map(|name|serde_json::json!({"name":name,"in":"path","required":true,"schema":{"type":"string","format":"uuid"}})).collect();
   if !parameters.is_empty(){operation["parameters"]=serde_json::json!(parameters);}
   if method!="get"{operation["security"]=serde_json::json!([{"session":[],"csrf":[]}]);operation["requestBody"]=serde_json::json!({"required":true,"content":{"application/json":{"schema":{"type":"object","additionalProperties":true}}}});}
   document["paths"][path][method]=operation;
@@ -59,7 +61,7 @@ pub async fn document()->Json<serde_json::Value>{
  document["paths"]["/api/v1/workspaces"]["post"]["requestBody"]=serde_json::json!({"required":true,"content":{"application/json":{"schema":{"type":"object","required":["name"],"properties":{"name":{"type":"string","maxLength":120}}}}}});
  document["paths"]["/api/v1/schedules/{id}/assignments"]["post"]["requestBody"]=serde_json::json!({"required":true,"content":{"application/json":{"schema":{"type":"object","required":["user_id"],"properties":{"user_id":{"type":"string","format":"uuid"}}}}}});
  document["paths"]["/api/v1/permission-thresholds"]["put"]["requestBody"]=serde_json::json!({"required":true,"content":{"application/json":{"schema":{"type":"object","required":["permission","minimum_rank"],"properties":{"permission":{"type":"string"},"minimum_rank":{"type":["integer","null"],"minimum":1,"maximum":1000}}}}}});
- document["paths"]["/api/v1/profile-fields/{id}"]["patch"]["requestBody"]=serde_json::json!({"required":true,"content":{"application/json":{"schema":{"type":"object","required":["show_on_people_page"],"properties":{"show_on_people_page":{"type":"boolean"}},"additionalProperties":false}}}});
+ document["paths"]["/api/v1/profile-fields/{id}"]["patch"]["requestBody"]=serde_json::json!({"required":true,"content":{"application/json":{"schema":{"type":"object","properties":{"key":{"type":"string","maxLength":60},"label":{"type":"string","maxLength":120},"type":{"type":"string","enum":["text","number","date","boolean","single_select","multi_select","url"]},"max_length":{"type":"integer","minimum":1,"maximum":10000},"visibility":{"type":"string","enum":["self","personnel","sensitive"]},"editable_by":{"type":"string","enum":["self","hr"]},"choices":{"type":"array","items":{"type":"string"}},"show_on_people_page":{"type":"boolean"}},"additionalProperties":false}}}});
  document["paths"]["/api/v1/profile-fields/{id}"]["patch"]["parameters"].as_array_mut().unwrap().push(serde_json::json!({"name":"X-Workspace-Id","in":"header","required":false,"description":"Workspace UUID; defaults to the original FWA workspace","schema":{"type":"string","format":"uuid"}}));
  document["paths"]["/api/v1/workspaces/{workspace}/policies/copy"]["post"]["requestBody"]=serde_json::json!({"required":true,"content":{"application/json":{"schema":{"type":"object","required":["source_workspace_id","term_id","version_id"],"properties":{"source_workspace_id":{"type":"string","format":"uuid"},"term_id":{"type":"string","format":"uuid"},"version_id":{"type":"string","format":"uuid"}}}}}});
  document["paths"]["/api/v1/workspaces/{workspace}/schedules/copy"]["post"]["requestBody"]=serde_json::json!({"required":true,"content":{"application/json":{"schema":{"type":"object","required":["source_workspace_id","source_event_id","target_event_id","department_map"],"properties":{"source_workspace_id":{"type":"string","format":"uuid"},"source_event_id":{"type":"string","format":"uuid"},"target_event_id":{"type":"string","format":"uuid"},"department_map":{"type":"object","additionalProperties":{"type":"string","format":"uuid"}},"offset_seconds":{"type":"integer"}}}}}});
@@ -69,12 +71,28 @@ pub async fn document()->Json<serde_json::Value>{
  document["paths"]["/api/v1/workspaces/{workspace}/members/{user}"]["put"]["requestBody"]=serde_json::json!({"required":true,"content":{"application/json":{"schema":{"type":"object","required":["status","volunteer_eligible"],"properties":{"status":{"type":"string","enum":["pending_identity","active","inactive","former"]},"personnel_level_id":{"type":["string","null"],"format":"uuid"},"volunteer_eligible":{"type":"boolean"}}}}}});
  document["paths"]["/api/v1/workspaces/{workspace}/members/{user}/departments"]["put"]["requestBody"]=serde_json::json!({"required":true,"content":{"application/json":{"schema":{"type":"object","required":["department_ids"],"properties":{"department_ids":{"type":"array","maxItems":20,"uniqueItems":true,"items":{"type":"string","format":"uuid"}},"primary_department_id":{"type":["string","null"],"format":"uuid"}}}}}});
  document["paths"]["/api/v1/schedules/{id}/claim"]["post"].as_object_mut().unwrap().remove("requestBody");
+ for method in ["put","delete"] { document["paths"]["/api/v1/users/{id}/skills/{skill}"][method].as_object_mut().unwrap().remove("requestBody"); }
+ document["paths"]["/api/v1/skills"]["post"]["requestBody"]=serde_json::json!({"required":true,"content":{"application/json":{"schema":{"type":"object","required":["name"],"properties":{"name":{"type":"string","maxLength":80}},"additionalProperties":false}}}});
  document["paths"]["/api/v1/schedules"]["get"]["parameters"]=serde_json::json!([{"name":"event_id","in":"query","required":false,"schema":{"type":"string","format":"uuid"}}]);
  document["paths"]["/api/v1/schedules/staff"]["get"]["parameters"]=serde_json::json!([{"name":"department_id","in":"query","required":true,"description":"Department whose schedule the caller may edit","schema":{"type":"string","format":"uuid"}}]);
  for (path,method) in [("/api/v1/organization/tree","get"),("/api/v1/departments","get"),("/api/v1/departments","post"),("/api/v1/divisions","get"),("/api/v1/divisions","post"),("/api/v1/events","get"),("/api/v1/events","post"),("/api/v1/events/{id}","patch"),("/api/v1/schedules","get"),("/api/v1/schedules","post"),("/api/v1/schedules/staff","get"),("/api/v1/schedules/{id}/claim","post"),("/api/v1/schedules/{id}/assignments","post"),("/api/v1/terms","get"),("/api/v1/terms","post"),("/api/v1/terms/applicable","get"),("/api/v1/terms/compliance","get"),("/api/v1/terms/{id}/versions","post"),("/api/v1/terms/{id}/publish","post"),("/api/v1/term-versions/{id}/sign","post")] {
   let operation=&mut document["paths"][path][method];
   if !operation["parameters"].is_array(){operation["parameters"]=serde_json::json!([]);}
   operation["parameters"].as_array_mut().unwrap().push(serde_json::json!({"name":"X-Workspace-Id","in":"header","required":false,"description":"Workspace UUID; defaults to the original FWA workspace","schema":{"type":"string","format":"uuid"}}));
+ }
+ // Every API operation accepts the workspace header; keep Swagger's "Try it out"
+ // usable in NYFF as well as the original workspace without duplicate parameters.
+ if let Some(paths)=document["paths"].as_object_mut() {
+  for (path,item) in paths {
+   if !path.starts_with("/api/v1/") {continue;}
+   if let Some(methods)=item.as_object_mut() { for operation in methods.values_mut() {
+    if !operation["parameters"].is_array() {operation["parameters"]=serde_json::json!([]);}
+    let parameters=operation["parameters"].as_array_mut().unwrap();
+    if !parameters.iter().any(|parameter|parameter["name"]=="X-Workspace-Id") {
+     parameters.push(serde_json::json!({"name":"X-Workspace-Id","in":"header","required":false,"description":"Workspace UUID; defaults to FWA","schema":{"type":"string","format":"uuid"}}));
+    }
+   }}
+  }
  }
  Json(document)
 }

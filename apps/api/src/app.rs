@@ -1,6 +1,6 @@
 use axum::{routing::{get,post,put},Router,http::{HeaderValue,header}};
 
-use crate::{AppState,auth,features::{people,people_workspace_edit,workspace_profile,workspace_permissions,workspace_teams,workspace_lists,workspace_hiring,workspace_volunteers,workspace_people_years,organization,terms,dashboard,lifecycle,notifications,detail,requests,push,alert_preferences,request_follow_up,schedules,workspaces}};
+use crate::{AppState,auth,features::{people,people_workspace_edit,workspace_profile,workspace_skills,workspace_permissions,workspace_teams,workspace_lists,workspace_hiring,workspace_volunteers,workspace_people_years,organization,terms,dashboard,lifecycle,notifications,detail,requests,push,alert_preferences,request_follow_up,schedules,workspaces}};
 pub fn router(s:AppState)->Router {
  let mut api=Router::new()
  .route("/auth/me",get(auth::me)).route("/auth/logout",post(auth::logout))
@@ -25,8 +25,8 @@ pub fn router(s:AppState)->Router {
  .route("/users",get(people::list).post(lifecycle::pending_person)).route("/users/{id}",get(people::get_scoped).patch(people_workspace_edit::update))
  .route("/users/{id}/directs",get(people::directs)).route("/users/{id}/service-years",get(workspace_people_years::list))
  .route("/users/{id}/service-years/{year}",put(workspace_people_years::set).delete(workspace_people_years::delete))
- .route("/users/{id}/skills/{skill}",put(people::set_skill).delete(people::remove_skill))
- .route("/skills",get(people::skills).post(people::create_skill))
+ .route("/users/{id}/skills/{skill}",put(workspace_skills::assign).delete(workspace_skills::remove))
+ .route("/skills",get(workspace_skills::list).post(workspace_skills::create))
  .route("/organization/tree",get(organization::tree)).route("/departments",get(detail::departments).post(organization::create_department)).route("/divisions",get(detail::divisions).post(organization::create_division))
  .route("/events",get(organization::events).post(organization::create_event)).route("/events/{id}",axum::routing::patch(organization::update_event))
  .route("/schedules",get(schedules::list).post(schedules::create)).route("/schedules/{id}/claim",post(schedules::claim))
@@ -40,7 +40,7 @@ pub fn router(s:AppState)->Router {
  .route("/users/{id}/profile-fields",get(workspace_profile::profile).patch(workspace_profile::update_profile)).route("/users/{id}/export",get(detail::export_person))
  .route("/permission-grants",get(workspace_permissions::grants).post(workspace_permissions::grant)).route("/permission-grants/{id}",axum::routing::delete(workspace_permissions::revoke))
  .route("/permission-thresholds",get(workspace_permissions::thresholds).put(workspace_permissions::set_threshold))
- .route("/levels",get(detail::levels).post(workspace_permissions::create_level)).route("/position-levels/{id}",axum::routing::patch(workspace_permissions::map_level))
+ .route("/levels",get(detail::levels).post(workspace_permissions::create_level)).route("/levels/{id}",axum::routing::patch(workspace_permissions::update_level)).route("/position-levels/{id}",axum::routing::patch(workspace_permissions::map_level))
  .route("/form-templates",get(workspace_hiring::templates).post(workspace_hiring::create_template)).route("/form-templates/{id}/versions",post(workspace_hiring::template_version))
  .route("/terms/applicable",get(terms::applicable)).route("/terms/compliance",get(terms::compliance))
  .route("/terms",get(terms::list).post(terms::create)).route("/terms/{id}/versions",post(terms::version)).route("/terms/{id}/publish",post(terms::publish)).route("/term-versions/{id}/sign",post(terms::sign))
@@ -50,7 +50,7 @@ pub fn router(s:AppState)->Router {
  .route("/volunteer/approval-preview",get(workspace_volunteers::preview)).route("/volunteer/approval-decisions",post(workspace_volunteers::decide)).route("/volunteer/manual-decisions",post(workspace_volunteers::decide_manual)).route("/volunteer/reports/hours",get(workspace_volunteers::report))
  .route("/positions",get(workspace_hiring::positions).post(workspace_hiring::create_position)).route("/positions/{id}",get(workspace_hiring::position).patch(workspace_hiring::update_position))
  .route("/positions/{id}/owner",post(workspace_hiring::owner))
- .route("/default-questions",get(workspace_hiring::questions).post(workspace_hiring::create_question))
+ .route("/default-questions",get(workspace_hiring::questions).post(workspace_hiring::create_question)).route("/default-questions/{id}",axum::routing::patch(workspace_hiring::update_question))
  .route("/applications",get(workspace_hiring::applications).post(workspace_hiring::apply)).route("/applications/{id}",get(workspace_hiring::application).patch(workspace_hiring::edit_application)).route("/applications/{id}/submit",post(workspace_hiring::submit_application)).route("/applications/{id}/finalize",post(workspace_hiring::finalize))
  .route("/interviews",get(workspace_hiring::interviews).post(workspace_hiring::schedule)).route("/interviews/{id}/my-decision",put(workspace_hiring::recommend)).route("/interviews/{id}/notes",get(workspace_hiring::notes).post(workspace_hiring::add_note))
  .route("/interviews/{id}",get(workspace_hiring::interview).patch(workspace_hiring::update_interview)).route("/interviews/{id}/interviewers",post(workspace_hiring::add_interviewer))

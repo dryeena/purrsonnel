@@ -160,7 +160,9 @@ pub async fn questions(
     State(state): State<AppState>,
     actor: WorkspacePrincipal,
 ) -> Result<Json<Value>> {
-    actor.require(&state, "positions.manage", None).await?;
+    if actor.require(&state, "positions.manage", None).await.is_err() {
+        actor.require(&state, "settings.manage", None).await?;
+    }
     let rows=state.db.query_all(sql("SELECT to_jsonb(q) FROM organization_default_questions q WHERE workspace_id=$1 ORDER BY sort_order,id",vec![actor.workspace_id.into()])).await?;
     let values: Vec<Value> = rows
         .into_iter()
@@ -190,6 +192,18 @@ pub async fn create_question(
     .await?;
     tx.commit().await?;
     Ok(Json(json!({"id":id})))
+}
+
+pub async fn update_question(
+    State(state): State<AppState>, actor: WorkspacePrincipal, Path(id): Path<Uuid>, Json(body): Json<Question>,
+) -> Result<Json<Value>> {
+    actor.require(&state,"settings.manage",None).await?;
+    validation::validate_schema(&json!([{"key":body.key,"label":body.label,"type":body.r#type}]))?;
+    let tx=state.db.begin().await?;
+    let result=tx.execute(sql("UPDATE organization_default_questions SET key=$3,label=$4,type=$5,required=$6,sensitive=$7 WHERE id=$1 AND workspace_id=$2",vec![id.into(),actor.workspace_id.into(),body.key.clone().into(),body.label.into(),body.r#type.into(),body.required.into(),body.sensitive.into()])).await?;
+    if result.rows_affected()==0 { return Err(ApiError::missing()); }
+    super::audit_workspace(&tx,&actor,"default_question.updated","question",id,json!({"key":body.key})).await?;
+    tx.commit().await?; Ok(Json(json!({"ok":true})))
 }
 
 pub async fn create_position(

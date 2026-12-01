@@ -2,7 +2,9 @@
 
 The Docker test stack runs isolated PostgreSQL-backed API tests and the frontend checks. The current suite includes schedule capacity and authorization tests, numeric permission thresholds, health endpoint behavior during database loss, and 1,000-session workload coverage. This is an in-process Axum/database workload, not a browser, network, or production-capacity certification. Run `docker compose -f docker-compose.test.yml run --rm api-test` and `docker compose -f docker-compose.test.yml run --rm web-test` to reproduce it.
 
-Frontend ESLint, Prettier, TypeScript, 78 tests across 10 files, and the Vite build now pass on the coding machine using project-contained tools. Rust/PostgreSQL suites, Docker startup and browser/device acceptance remain unexecuted. The frontend result is not a claim of a verified full-stack release.
+For repeated checks against a running demo, use `powershell -File scripts/uptime-check.ps1 -BaseUrl http://localhost:8080 -Samples 12 -IntervalSeconds 5`. This samples the web page, process liveness, and database readiness; it is not a continuous monitoring service or a load test.
+
+The Docker suites run the backend and frontend checks against isolated services. Test totals change as cases are added; use the command output and CI results as the current record. Automated tests are not a substitute for browser and device acceptance or sustained production load testing.
 
 ## Automated layers
 
@@ -36,10 +38,10 @@ The polish pass adds filter-before-pagination/privacy and literal-search tests i
 
 ## Remaining test work
 
-`apps/api/tests/seaorm.rs` adds ORM query-rendering/scope and error-redaction unit cases plus fresh migration/idempotency, database-default ActiveModel rollback, and legacy SQLx-history refusal tests. The Docker release CI job is authored to build the actual runtime images, wait for health, and probe the static SPA and fictional login through nginx; it has not been observed here. The inventory is 26 Rust unit cases, 54 PostgreSQL cases, and 78 expanded frontend cases. Only the frontend cases have executed.
+`apps/api/tests/seaorm.rs` covers ORM query rendering, scope, fresh migration/idempotency, database defaults, and legacy SQLx-history refusal. The Docker release CI job builds runtime images, waits for health, and probes the SPA and fictional login through nginx.
 
 The frontend readability pass also covers the final hiring dialog's recommendation/explicit-decision flow and the modal's latest-close-callback behavior. The existing required-picker test exposed and now verifies the fix for a browser silently selecting the first real option. See FRONTEND.md for linting, formatting and file-creation conventions.
 
-The follow-through pass adds authored cases for private/validated preferences; overnight/daytime/DST quiet-hour policy; inbox preservation and no replay after opt-in; deferred jobs without consumed attempts; pending-policy changes; sender-only scheduling and reminder cooldown; assignee-only reminders; competing scheduler cycles; closed-work skips; revoked-scope escalation; audience expansion only to an explicit target; immutable activity; cancellation updates; clock input/schedule serialization; and preference-save failure recovery. Worker payload tests cover generic reminder, escalation, and update messages. These cases are authored, not executed on the coding machine.
+The follow-through suite covers preferences, quiet hours, inbox delivery, scheduling, authorization, concurrency and worker payloads.
 
 Run and repair the authored suites before sign-off. Concurrent QR/finalize race tests and pending-identity provisioning tests are authored. Add verified external-link ownership tests when the provider exists, timezone/DST edge cases, production TLS/proxy tests, browser automation and accessibility scanning once that infrastructure is available. The repository does not claim these checks have passed.

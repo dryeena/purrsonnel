@@ -173,21 +173,34 @@ pub async fn create_event(
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct EventUpdate {
-    pub active: bool,
+    pub active: Option<bool>,
+    pub name: Option<String>,
+    pub year: Option<i32>,
+    pub starts_at: Option<DateTime<Utc>>,
+    pub ends_at: Option<DateTime<Utc>>,
 }
 pub async fn update_event(
     State(s): State<AppState>,
     p: WorkspacePrincipal,
     axum::extract::Path(id): axum::extract::Path<Uuid>,
-    Json(b): Json<EventUpdate>,
+    Json(body): Json<Value>,
 ) -> Result<Json<Value>> {
     p.require(&s, "settings.manage", None).await?;
+    let b: EventUpdate = serde_json::from_value(body.clone()).map_err(|_|ApiError::bad("Invalid event settings"))?;
     let tx = s.db.begin().await?;
+    let current=tx.query_one(Statement::from_sql_and_values(DbBackend::Postgres,"SELECT name,year,starts_at,ends_at,active FROM event_editions WHERE id=$1 AND workspace_id=$2 FOR UPDATE",vec![id.into(),p.workspace_id.into()])).await?.ok_or_else(ApiError::missing)?;
+    let name=b.name.unwrap_or(current.try_get("", "name")?);
+    let year=b.year.unwrap_or(current.try_get("", "year")?);
+    let starts=if body.get("starts_at").is_some() {b.starts_at} else {current.try_get("", "starts_at")?};
+    let ends=if body.get("ends_at").is_some() {b.ends_at} else {current.try_get("", "ends_at")?};
+    let active=b.active.unwrap_or(current.try_get("", "active")?);
+    validation::text(&name,120)?;
+    if !(2000..=2100).contains(&year) || ends.zip(starts).is_some_and(|(end,start)| end<start) { return Err(ApiError::bad("Provide a valid event year and date range")); }
     if tx
         .execute(Statement::from_sql_and_values(
             DbBackend::Postgres,
-            "UPDATE event_editions SET active=$3 WHERE id=$1 AND workspace_id=$2",
-            vec![id.into(), p.workspace_id.into(), b.active.into()],
+            "UPDATE event_editions SET active=$3,name=$4,year=$5,starts_at=$6,ends_at=$7 WHERE id=$1 AND workspace_id=$2",
+            vec![id.into(), p.workspace_id.into(), active.into(),name.into(),year.into(),starts.into(),ends.into()],
         ))
         .await?
         .rows_affected()
@@ -201,7 +214,7 @@ pub async fn update_event(
         "event.updated",
         "event",
         id,
-        json!({"active":b.active}),
+        json!({"active":active,"year":year}),
     )
     .await?;
     tx.commit().await?;

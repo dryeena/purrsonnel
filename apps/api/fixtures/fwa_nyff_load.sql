@@ -78,7 +78,8 @@ BEGIN
 
  -- Existing people remain untouched; generated emails are reserved for this fixture.
  SELECT count(*) INTO existing_people FROM workspace_memberships m JOIN users u ON u.id=m.user_id
- WHERE m.workspace_id=fwa AND COALESCE(u.email,'') NOT LIKE 'load.fwa.%@example.invalid';
+ WHERE m.workspace_id=fwa AND COALESCE(u.email,'') NOT LIKE 'load.fwa.%@example.invalid'
+   AND COALESCE(u.email,'') NOT LIKE 'load.volunteer.%@example.invalid';
  needed := GREATEST(0,500-existing_people);
  IF needed<40 THEN RAISE EXCEPTION 'Not enough fixture slots to establish the requested shared people'; END IF;
  INSERT INTO users(myfwa_id,email,display_name,status,personnel_level_id,dev_identity)

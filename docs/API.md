@@ -2,7 +2,7 @@
 
 All feature routes are under `/api/v1`. Browser requests use same-origin cookie authentication; mutations require configured `Origin` and `X-CSRF-Token`. Use `Content-Type: application/json`. No request may provide an actor ID to impersonate the current principal, other than the explicit development-only switch endpoint. Errors use `{ "type":"about:blank", "title":"Conflict", "status":409, "detail":"…" }`.
 
-`GET /health/live` checks process liveness; `GET /health/ready` checks PostgreSQL. Health responses contain no credentials. Swagger UI is served at `/swagger/` and loads `/api-docs/openapi.json`. Sign in to the application in the same browser and supply the CSRF token from `/api/v1/auth/me` through Swagger's authorization dialog for mutations. The OpenAPI document currently describes selected operations; this document remains the broader feature reference.
+`GET /health/live` checks process liveness; `GET /health/ready` checks PostgreSQL. Health responses contain no credentials. Swagger UI is served at `/swagger/` and loads `/api-docs/openapi.json`. Sign in to the application in the same browser and supply the CSRF token from `/api/v1/auth/me` through Swagger's authorization dialog for mutations. Send `X-Workspace-Id` to select a workspace; without it the original FWA workspace is used. The OpenAPI document covers many operations, although some request and response schemas remain generic.
 
 List routes accept `page` (1-based) and `page_size` (1–100) where indicated. Users return `{items,total,page,page_size}`. Other feature lists return arrays; request the next page until fewer than `page_size` records are returned. Organization/configuration catalogs are bounded by their natural organization scope. Audit/bulk histories have explicit page/record limits. An API call that is not listed here is not implemented.
 
@@ -40,12 +40,11 @@ Compatibility aliases exist at `/api/auth/me`, `/api/auth/dev/bootstrap`, `/api/
 | `GET /users/{id}/profile-fields` | — | Self/scoped person read plus visibility restrictions |
 | `PATCH /users/{id}/profile-fields` | `{values:{"definition-uuid":"value"}}` | Self for self-editable fields or scoped `people.edit`; server type/length validation; sensitive grant for other people’s sensitive fields; audit |
 | `POST /levels` | `{label,slug,rank}` | Global `settings.manage`; unique rank/slug; audit |
-| `PATCH /position-levels/{id}` | `{personnel_level_id:"uuid"}` | Global `settings.manage`; explicit mapping/audit |
-| `GET /permission-grants` | — | Global `settings.manage`; catalog and assignments |
-| `POST /permission-grants` | `{user_id,permission,scope_type,scope_id}` | Global `settings.manage`; whitelist and real scope validation; audit |
-| `DELETE /permission-grants/{id}` | — | Global `settings.manage`; last active system admin protected; audit |
+| `PATCH /levels/{id}` | `{label,slug,rank}` | Workspace `settings.manage`; only system administrators may change ranks |
+| `GET /permission-thresholds` | — | Workspace permission minimum ranks |
+| `PUT /permission-thresholds` | `{permission,minimum_rank}` | Set or remove the workspace rank threshold; system administrators control delegation of settings access |
 
-Department-filter membership is independent of primary membership. `verified_years` counts verified distinct rows. No years are inferred from elapsed time. Rank changes do not grant authority. CSV generation uses only already-authorized directory responses and escapes spreadsheet formula prefixes; page exports are labeled as page exports.
+Department-filter membership is independent of primary membership. `verified_years` counts verified distinct rows. No years are inferred from elapsed time. Personnel ranks determine ordinary permissions through the workspace thresholds; system administration is separately assigned. CSV generation uses only authorized directory responses and escapes spreadsheet formula prefixes.
 
 ## Terms
 

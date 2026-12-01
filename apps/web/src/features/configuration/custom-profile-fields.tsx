@@ -49,12 +49,14 @@ export function CustomProfileFields({
         )}
       </div>
       <div class="detail-grid">
-        {data.map((f) => (
-          <div key={f.id}>
-            <span>{f.label}</span>
-            <strong>{f.value === null ? 'Not provided' : String(f.value)}</strong>
-          </div>
-        ))}
+        {data
+          .filter((field) => !editorOpen || !editable.some((item) => item.id === field.id))
+          .map((f) => (
+            <div key={f.id}>
+              <span>{f.label}</span>
+              <strong>{f.value === null ? 'Not provided' : String(f.value)}</strong>
+            </div>
+          ))}
       </div>
       {editorOpen && editable.length > 0 && (
         <Form

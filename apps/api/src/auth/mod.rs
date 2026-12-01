@@ -228,8 +228,15 @@ pub async fn csrf(
             || path == "/api/v1/profile-fields"
             || (req.method() == axum::http::Method::PATCH && path.strip_prefix("/api/v1/profile-fields/").is_some_and(|id| Uuid::parse_str(id).is_ok()))
             || path == "/api/v1/people-page-fields"
+            || path == "/api/v1/skills"
+            || path.strip_prefix("/api/v1/users/").is_some_and(|tail| {
+                let Some((person,skill))=tail.split_once("/skills/") else { return false; };
+                (req.method()==axum::http::Method::PUT || req.method()==axum::http::Method::DELETE)
+                    && Uuid::parse_str(person).is_ok() && Uuid::parse_str(skill).is_ok()
+            })
             || path == "/api/v1/permission-thresholds"
             || path == "/api/v1/levels"
+            || (req.method() == axum::http::Method::PATCH && path.strip_prefix("/api/v1/levels/").is_some_and(|id| Uuid::parse_str(id).is_ok()))
             || (req.method() == axum::http::Method::PATCH
                 && path
                     .strip_prefix("/api/v1/position-levels/")
@@ -270,6 +277,9 @@ pub async fn csrf(
                 && path
                     .strip_prefix("/api/v1/users/")
                     .and_then(|tail| tail.strip_suffix("/directs"))
+                    .is_some_and(|id| Uuid::parse_str(id).is_ok()))
+            || (req.method() == axum::http::Method::GET
+                && path.strip_prefix("/api/v1/users/").and_then(|tail| tail.strip_suffix("/export"))
                     .is_some_and(|id| Uuid::parse_str(id).is_ok()))
             || ((req.method() == axum::http::Method::GET
                 || req.method() == axum::http::Method::PATCH)
@@ -313,6 +323,7 @@ pub async fn csrf(
                 ]
                 .contains(&path))
             || path == "/api/v1/default-questions"
+            || (req.method() == axum::http::Method::PATCH && path.strip_prefix("/api/v1/default-questions/").is_some_and(|id| Uuid::parse_str(id).is_ok()))
             || path == "/api/v1/form-templates"
             || (req.method() == axum::http::Method::POST
                 && path
