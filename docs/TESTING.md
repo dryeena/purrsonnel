@@ -4,6 +4,19 @@ The Docker test stack runs isolated PostgreSQL-backed API tests and the frontend
 
 For repeated checks against a running demo, use `powershell -File scripts/uptime-check.ps1 -BaseUrl http://localhost:8080 -Samples 12 -IntervalSeconds 5`. This samples the web page, process liveness, and database readiness; it is not a continuous monitoring service or a load test.
 
+For an isolated HTTP load run, first build the release API image, then run:
+
+```powershell
+docker compose -f docker-compose.load.yml up -d --wait api
+Get-Content -Raw scripts/load-fixture.sql | docker compose -f docker-compose.load.yml exec -T db psql -v ON_ERROR_STOP=1 -U load_test -d purrsonnel_load
+docker compose -f docker-compose.load.yml run --rm runner
+docker compose -f docker-compose.load.yml down
+```
+
+The isolated database is in temporary memory and contains only fictional data. The runner checks 1,000 distinct sessions, then continues read-only requests for 60 seconds with 50 concurrent workers. Use `-e LOAD_CONCURRENCY=1000` on the runner to test a 1,000-request burst; use `-e LOAD_SECONDS=300` for a longer run. The report includes errors and per-route latency percentiles. This test measures a local development configuration; it is not a production capacity guarantee and does not simulate all user actions or network conditions.
+
+On Windows with Edge installed, `powershell -File scripts/visual-review.ps1 -Origin http://192.168.0.55:8080` captures Settings, People, and Schedules at desktop and mobile widths in `.local/visual-review` using a separate fictional-admin browser session. It checks page overflow and People column width; inspect the screenshots for visual issues. It is not an accessibility audit or a substitute for physical-device review.
+
 The Docker suites run the backend and frontend checks against isolated services. Test totals change as cases are added; use the command output and CI results as the current record. Automated tests are not a substitute for browser and device acceptance or sustained production load testing.
 
 ## Automated layers

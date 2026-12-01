@@ -208,7 +208,7 @@ export function People(incoming: { path?: string; q?: string; person?: string; s
           <Loading />
         ) : data?.items.length ? (
           <div class="table-wrap">
-            <table>
+            <table class="people-table">
               <thead>
                 <tr>
                   <th>

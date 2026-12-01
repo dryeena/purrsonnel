@@ -732,6 +732,18 @@ async fn legacy_directory_and_team_edits_do_not_reach_another_workspace(db: PgPo
 }
 
 #[sqlx::test(migrations="./migrations")]async fn auto_login_persists_and_does_not_expose_session_token(db:PgPool){let h=Harness::new(db).await;let s=h.login().await;let(status,b,_)=h.request("GET","/auth/me",Some(&s),Value::Null).await;assert_eq!(status,StatusCode::OK);assert_eq!(b["user"]["display_name"],"Juniper Fox");assert!(b["grants"].as_array().unwrap().iter().any(|g|g["permission"]=="people.bulk_update"));assert!(!b.to_string().contains(&s.cookie));let(_,_,cookie)=h.request("POST","/auth/dev/bootstrap",Some(&s),json!({})).await;assert!(cookie.is_none());}
+#[sqlx::test(migrations="./migrations")]
+async fn api_reference_documents_core_payloads_and_workspace_headers(_db:PgPool){
+ let doc=purrsonnel_api::openapi::document().await.0;
+ for (path,method,field) in [("/api/v1/requests","post","idempotency_key"),("/api/v1/interviews","post","scheduled_start_at"),("/api/v1/positions","post","hiring_owner_user_id"),("/api/v1/users/{id}","patch","display_name"),("/api/v1/volunteer/entries","post","work_date"),("/api/v1/term-versions/{id}/sign","post","signature_svg"),("/api/v1/bulk-changes/execute","post","confirmed")] {
+  let op=&doc["paths"][path][method];
+  assert!(op["requestBody"]["content"]["application/json"]["schema"]["properties"][field].is_object(),"missing {field} in {path}");
+  assert!(op["parameters"].as_array().unwrap().iter().any(|p|p["name"]=="X-Workspace-Id"));
+  assert_eq!(op["responses"]["400"]["content"]["application/json"]["schema"]["$ref"],"#/components/schemas/ApiError");
+ }
+ assert!(doc["paths"]["/api/v1/volunteer/entries/{id}/submit"]["post"].get("requestBody").is_none());
+}
+
 #[sqlx::test(migrations="./migrations")]async fn directory_paginates_one_thousand_people_without_loss(db:PgPool){
  let h=Harness::new(db).await;let hr=h.login().await;
  sqlx::query("INSERT INTO users(display_name,status) SELECT 'Load Person '||lpad(n::text,4,'0'),'active' FROM generate_series(1,1000) n").execute(&h.db).await.unwrap();

@@ -94,5 +94,6 @@ pub async fn document()->Json<serde_json::Value>{
    }}
   }
  }
+ crate::openapi_contracts::enrich(&mut document);
  Json(document)
 }

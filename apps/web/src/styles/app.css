@@ -1089,6 +1089,12 @@ main {
 .table-wrap {
   overflow: auto;
 }
+.table-wrap .people-table {
+  min-width: 850px;
+}
+.people-table .person-cell {
+  min-width: 190px;
+}
 table {
   width: 100%;
   border-collapse: collapse;

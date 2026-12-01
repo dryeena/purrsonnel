@@ -5,6 +5,7 @@ pub mod error;
 pub mod features;
 pub mod validation;
 pub mod openapi;
+mod openapi_contracts;
 pub mod entities;
 pub mod repositories;
 pub mod migrations;
