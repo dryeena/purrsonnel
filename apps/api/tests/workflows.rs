@@ -787,6 +787,61 @@ async fn api_reference_documents_core_payloads_and_workspace_headers(_db:PgPool)
  assert!(doc["paths"]["/api/v1/volunteer/entries/{id}/submit"]["post"].get("requestBody").is_none());
 }
 
+#[tokio::test]
+async fn api_reference_covers_success_responses_and_valid_parameters() {
+ let doc=purrsonnel_api::openapi::document().await.0;
+ let mut missing=Vec::new();
+ for (path,item) in doc["paths"].as_object().unwrap() {
+  if !path.starts_with("/api/v1/") {continue;}
+  for (method,op) in item.as_object().unwrap() {
+   if op["responses"]["200"]["content"]["application/json"]["schema"].is_null() {missing.push(format!("{method} {path}"));}
+   let mut names=std::collections::HashSet::new();
+   for parameter in op["parameters"].as_array().unwrap() {
+    let key=(parameter["in"].as_str().unwrap(),parameter["name"].as_str().unwrap());
+    assert!(names.insert(key),"duplicate parameter {key:?} in {method} {path}");
+   }
+   if let Some(body)=op.get("requestBody") {
+    let schema=&body["content"]["application/json"]["schema"];
+    assert!(schema.get("properties").is_some() || schema.get("$ref").is_some(),"generic body in {method} {path}");
+   }
+  }
+ }
+ assert!(missing.is_empty(),"undocumented success responses: {}",missing.join(", "));
+}
+
+// Compare the documented field types with real handler responses, including
+// nested references and array items. Additional server fields remain allowed.
+fn assert_openapi_shape(doc:&Value, schema:&Value, value:&Value, location:&str) {
+ if let Some(reference)=schema["$ref"].as_str() {
+  let target=doc.pointer(reference.strip_prefix('#').unwrap()).expect("schema reference exists");
+  return assert_openapi_shape(doc,target,value,location);
+ }
+ let matches=|kind:&str| match kind {
+  "null"=>value.is_null(),"object"=>value.is_object(),"array"=>value.is_array(),
+  "string"=>value.is_string(),"integer"=>value.is_i64()||value.is_u64(),
+  "number"=>value.is_number(),"boolean"=>value.is_boolean(),_=>false,
+ };
+ if let Some(kind)=schema["type"].as_str(){assert!(matches(kind),"{location}: expected {kind}, received {value}");}
+ if let Some(kinds)=schema["type"].as_array(){assert!(kinds.iter().any(|kind|kind.as_str().is_some_and(matches)),"{location}: incompatible value {value}");}
+ if let Some(required)=schema["required"].as_array(){for name in required {let name=name.as_str().unwrap();assert!(value.get(name).is_some(),"{location}: missing {name}");}}
+ if let (Some(properties),Some(object))=(schema["properties"].as_object(),value.as_object()) {
+  for (name,field) in properties {if let Some(actual)=object.get(name){assert_openapi_shape(doc,field,actual,&format!("{location}.{name}"));}}
+ }
+ if let Some(items)=value.as_array(){if schema["items"].is_object(){for item in items {assert_openapi_shape(doc,&schema["items"],item,location);}}}
+}
+
+#[sqlx::test(migrations="./migrations")]
+async fn openapi_schemas_match_representative_live_responses(db:PgPool) {
+ let h=Harness::new(db).await;let session=h.login().await;
+ let doc=purrsonnel_api::openapi::document().await.0;
+ for path in ["/dashboard","/users","/organization/tree","/departments","/divisions","/levels","/profile-fields","/skills","/default-questions","/positions","/applications","/interviews","/terms","/terms/applicable","/terms/compliance","/volunteer/entries","/volunteer/reports/hours","/requests/recipients","/notification-preferences","/push/config","/schedules"] {
+  let (status,body,_)=h.request("GET",path,Some(&session),Value::Null).await;
+  assert_eq!(status,StatusCode::OK,"{path}: {body}");
+  let schema=&doc["paths"][format!("/api/v1{path}")]["get"]["responses"]["200"]["content"]["application/json"]["schema"];
+  assert_openapi_shape(&doc,schema,&body,path);
+ }
+}
+
 #[sqlx::test(migrations="./migrations")]async fn directory_paginates_one_thousand_people_without_loss(db:PgPool){
  let h=Harness::new(db).await;let hr=h.login().await;
  sqlx::query("INSERT INTO users(display_name,status) SELECT 'Load Person '||lpad(n::text,4,'0'),'active' FROM generate_series(1,1000) n").execute(&h.db).await.unwrap();

@@ -14,6 +14,7 @@ pub fn enrich(document: &mut Value) {
     let object=json!({"type":"object","additionalProperties":true});
     let contracts = [
         ("/api/v1/push/admin-config","put",json!({"type":"object","required":["subject"],"properties":{"subject":{"type":"string","description":"Operator contact as mailto: address or HTTPS URL","maxLength":500}},"additionalProperties":false})),
+        ("/api/v1/users","post",json!({"type":"object","required":["display_name"],"properties":{"display_name":{"type":"string","maxLength":120},"email":{"type":["string","null"],"format":"email"},"position_posting_id":optional_uuid,"unverified_myfwa_id":{"type":["string","null"]},"answers_json":{"type":["object","null"],"additionalProperties":true}},"additionalProperties":false})),
         ("/api/v1/push/subscriptions","post",json!({"type":"object","required":["endpoint","keys"],"properties":{"endpoint":{"type":"string","format":"uri"},"keys":{"type":"object","required":["p256dh","auth"],"properties":{"p256dh":text,"auth":text},"additionalProperties":false}},"additionalProperties":false})),
         ("/api/v1/push/subscriptions","delete",json!({"type":"object","required":["endpoint"],"properties":{"endpoint":{"type":"string","format":"uri"}},"additionalProperties":false})),
         ("/api/v1/push/subscriptions/status","post",json!({"type":"object","required":["endpoint"],"properties":{"endpoint":{"type":"string","format":"uri"}},"additionalProperties":false})),
@@ -107,6 +108,7 @@ pub fn enrich(document: &mut Value) {
         ("/api/v1/users/{id}/service-years/{year}","delete"),
         ("/api/v1/permission-grants/{id}","delete"),
         ("/api/v1/saved-lists/{id}","delete"),
+        ("/api/v1/saved-lists/{id}/run","post"),
     ] {
         if let Some(operation)=document["paths"][path][method].as_object_mut() { operation.remove("requestBody"); }
     }
@@ -117,6 +119,9 @@ pub fn enrich(document: &mut Value) {
             if let Some(methods)=item.as_object_mut() {for operation in methods.values_mut() {
                 for status in ["400","401","403"] {
                     operation["responses"][status]["content"]=json!({"application/json":{"schema":{"$ref":"#/components/schemas/ApiError"}},"text/plain":{"schema":{"type":"string"}}});
+                }
+                for (status,description) in [("404","Record not found or not visible"),("409","The operation conflicts with current state"),("500","Unexpected server error")] {
+                    operation["responses"][status]=json!({"description":description,"content":{"application/json":{"schema":{"$ref":"#/components/schemas/ApiError"}}}});
                 }
                 operation["responses"]["422"]=json!({"description":"JSON shape or field type is invalid","content":{"text/plain":{"schema":{"type":"string"}}}});
             }}
