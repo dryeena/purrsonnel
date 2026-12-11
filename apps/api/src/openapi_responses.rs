@@ -117,6 +117,8 @@ pub fn enrich(document: &mut Value) {
     response(document,"/api/v1/applications/{id}/finalize","post",json!({"type":"object","properties":{"ok":boolean,"status":string,"user_id":uuid,"replayed":boolean}}));
     response(document,"/api/v1/hiring/approval-settings","get",json!({"type":"object","properties":{"can_manage":boolean,"require_interview_approval":boolean,"require_hiring_approval":boolean,"authorizations":list(json!({"type":"object","properties":{"user_id":uuid,"display_name":string,"can_schedule_interviews":boolean,"can_approve_applications":boolean}}))}}));
     response(document,"/api/v1/hiring/approval-settings","put",reference("OkResult"));
+    response(document,"/api/v1/terms/signatures/access","get",json!({"type":"object","properties":{"can_view_others":boolean}}));
+    response(document,"/api/v1/terms/signatures/batch","post",list(json!({"type":"object","properties":{"id":uuid,"user_id":uuid,"title":string,"version_number":integer,"body_markdown":string,"typed_name":string,"legal_name":nullable_string,"signature_svg":nullable_string,"signed_at":time,"document_sha256":string,"answers":flexible,"fields":list(flexible.clone())}})));
     response(document,"/api/v1/hiring/authorizations/{user}","put",reference("OkResult"));
     response(document,"/api/v1/workspaces","post",json!({"type":"object","properties":{"id":uuid,"name":string}}));
     response(document,"/api/v1/workspaces/{workspace}/policies/copy","post",reference("IdResult"));

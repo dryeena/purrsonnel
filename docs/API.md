@@ -62,7 +62,9 @@ Department-filter membership is independent of primary membership. `verified_yea
 | `POST /terms/{id}/versions` | `{body_markdown}` | Global `terms.manage`; new draft; no editing published evidence |
 | `POST /terms/{id}/publish` | `{version_id}` | Global `terms.manage`; locks term; supersedes old version atomically |
 | `POST /term-versions/{id}/sign` | `{typed_name,consent:true,signature_svg,answers}` | Own authenticated user; signature drawing and form answers; current/applicable version only; immutable evidence; idempotent receipt |
-| `GET /terms/compliance` | `page,page_size,sort,order` | Rows filtered by `terms.read_compliance` scope and sorted before pagination; never returns another person’s signature text |
+| `GET /terms/compliance` | `page,page_size,sort,order,history?` | Current status for people in `terms.read_compliance` scope; `history=true` requires HR rank or above and includes signed superseded versions. Status rows do not include signature evidence. |
+| `GET /terms/signatures/access` | — | Whether the current person may view other people’s signed evidence in this workspace. |
+| `POST /terms/signatures/batch` | `{signature_ids:["uuid",…]}` | One to 100 distinct signatures; HR rank and above can read workspace evidence, and individuals can read their own. All IDs must be authorized. Includes exact signed policy text, recorded name, date, drawn signature, and answers. Reads are audited. |
 
 ## Volunteer time
 

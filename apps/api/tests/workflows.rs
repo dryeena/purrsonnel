@@ -62,6 +62,37 @@ async fn staff_can_browse_open_shifts_without_seeing_filled_unassigned_shifts(db
 }
 
 #[sqlx::test(migrations="./migrations")]
+async fn signed_policy_evidence_requires_hr_rank_and_is_workspace_scoped(db:PgPool) {
+ let h=Harness::new(db).await;let hr=h.login().await;let lead_login=h.login().await;let lead=h.switch(&lead_login,"lead").await;
+ let staff_id=h.id("staff").await;
+ let version:Uuid=sqlx::query_scalar("SELECT v.id FROM term_versions v JOIN terms t ON t.id=v.term_id WHERE t.audience='all' LIMIT 1").fetch_one(&h.db).await.unwrap();
+ let signature:Uuid=sqlx::query_scalar("INSERT INTO term_signatures(term_version_id,user_id,typed_name,affirmation_text,document_sha256,signature_svg) SELECT id,$2,'Real Name','Agreed',body_sha256,'<svg><path d=\"M 1 1 L 2 2\"/></svg>' FROM term_versions WHERE id=$1 RETURNING id").bind(version).bind(staff_id).fetch_one(&h.db).await.unwrap();
+ let(status,rows,_)=h.request("GET","/terms/compliance?page_size=100",Some(&lead),Value::Null).await;
+ assert_eq!(status,StatusCode::OK,"{rows}");assert!(rows.as_array().unwrap().iter().any(|r|r["signature_id"]==signature.to_string() && r["signed_at"].is_string()));
+ let request=json!({"signature_ids":[signature]});
+ assert_eq!(h.request("POST","/terms/signatures/batch",Some(&lead),request.clone()).await.0,StatusCode::FORBIDDEN);
+ assert_eq!(h.request("GET","/terms/compliance?history=true",Some(&lead),Value::Null).await.0,StatusCode::FORBIDDEN);
+ let(status,records,_)=h.request("POST","/terms/signatures/batch",Some(&hr),request.clone()).await;
+ assert_eq!(status,StatusCode::OK,"{records}");assert_eq!(records[0]["typed_name"],"Real Name");assert!(records[0]["body_markdown"].is_string());assert!(records[0]["signature_svg"].as_str().unwrap().contains("<path"));
+ assert_eq!(h.request("POST","/terms/signatures/batch",Some(&hr),json!({"signature_ids":[signature,signature]})).await.0,StatusCode::BAD_REQUEST);
+ let term:Uuid=sqlx::query_scalar("SELECT term_id FROM term_versions WHERE id=$1").bind(version).fetch_one(&h.db).await.unwrap();
+ let(status,draft,_)=h.request("POST",&format!("/terms/{term}/versions"),Some(&hr),json!({"body_markdown":"Updated policy"})).await;assert_eq!(status,StatusCode::OK,"{draft}");
+ assert_eq!(h.request("POST",&format!("/terms/{term}/publish"),Some(&hr),json!({"version_id":draft["id"]})).await.0,StatusCode::OK);
+ let(status,history,_)=h.request("GET","/terms/compliance?history=true",Some(&hr),Value::Null).await;assert_eq!(status,StatusCode::OK,"{history}");assert!(history.as_array().unwrap().iter().any(|r|r["signature_id"]==signature.to_string()));
+ sqlx::query("INSERT INTO workspace_permission_thresholds(workspace_id,permission,minimum_rank,source) VALUES('00000000-0000-4000-8000-000000000001','people.read_sensitive',20,'custom') ON CONFLICT(workspace_id,permission) DO UPDATE SET minimum_rank=20").execute(&h.db).await.unwrap();
+ let(status,export,_)=h.request("GET",&format!("/users/{staff_id}/export"),Some(&lead),Value::Null).await;assert_eq!(status,StatusCode::OK,"{export}");assert_eq!(export["terms_evidence"],json!([]));
+ sqlx::query("UPDATE workspace_memberships SET personnel_level_id=(SELECT id FROM personnel_levels WHERE workspace_id='00000000-0000-4000-8000-000000000001' AND slug='c_level') WHERE user_id=$1 AND workspace_id='00000000-0000-4000-8000-000000000001'").bind(h.id("lead").await).execute(&h.db).await.unwrap();
+ assert_eq!(h.request("POST","/terms/signatures/batch",Some(&lead),request.clone()).await.0,StatusCode::OK);
+ sqlx::query("UPDATE personnel_levels SET label='People Team' WHERE workspace_id='00000000-0000-4000-8000-000000000001' AND lower(label)='hr'").execute(&h.db).await.unwrap();
+ assert_eq!(h.request("POST","/terms/signatures/batch",Some(&lead),request.clone()).await.0,StatusCode::OK);
+ let self_login=h.login().await;let staff=h.switch(&self_login,"staff").await;
+ assert_eq!(h.request("POST","/terms/signatures/batch",Some(&staff),request).await.0,StatusCode::OK);
+ let other:Uuid=sqlx::query_scalar("INSERT INTO workspaces(name) VALUES('Other') RETURNING id").fetch_one(&h.db).await.unwrap();
+ sqlx::query("INSERT INTO workspace_memberships(workspace_id,user_id,role) VALUES($1,$2,'hr')").bind(other).bind(h.id("hr").await).execute(&h.db).await.unwrap();
+ assert_eq!(h.request_in_workspace("POST","/terms/signatures/batch",&hr,&other.to_string(),json!({"signature_ids":[signature]})).await.0,StatusCode::FORBIDDEN);
+}
+
+#[sqlx::test(migrations="./migrations")]
 async fn workspace_list_is_limited_to_memberships_except_for_system_administrators(db: PgPool) {
  let h = Harness::new(db).await;
  let hr = h.login().await;

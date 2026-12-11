@@ -42,7 +42,7 @@ pub async fn applicable(
         r#"SELECT jsonb_build_object('id',t.id,'title',t.title,'audience',t.audience,
            'version_id',v.id,'version_number',v.version_number,'body_markdown',v.body_markdown,
            'body_sha256',v.body_sha256,'fields',v.form_schema_json,'published_at',v.published_at,
-           'signed_at',sig.consented_at,'typed_name',sig.typed_name,'answers',sig.answers_json,'signature_svg',sig.signature_svg)
+           'signed_at',sig.consented_at,'signature_id',sig.id,'typed_name',sig.typed_name,'answers',sig.answers_json,'signature_svg',sig.signature_svg)
            FROM terms t JOIN term_versions v ON v.term_id=t.id AND v.published_at IS NOT NULL AND v.superseded_at IS NULL
            LEFT JOIN term_signatures sig ON sig.term_version_id=v.id AND sig.user_id=$1
            WHERE t.workspace_id=$2 AND applicable_workspace_term(t.id,$1,$2) ORDER BY t.title,t.id"#,
@@ -52,6 +52,56 @@ pub async fn applicable(
         .into_iter()
         .map(|row| row.try_get_by_index(0))
         .collect::<std::result::Result<_, _>>()?;
+    Ok(Json(json!(records)))
+}
+
+/// Signature evidence is stricter than the compliance-status permission.
+/// The explicit HR role and system administrators are included even if their
+/// workspace has no usable HR rank, while ordinary ranks must meet HR's rank.
+pub async fn can_view_signature_evidence(db: &impl ConnectionTrait, actor: &WorkspacePrincipal) -> Result<bool> {
+    let row = db.query_one(statement(r#"SELECT EXISTS(SELECT 1 FROM system_administrators WHERE user_id=$1)
+      OR EXISTS(SELECT 1 FROM workspace_memberships m
+        LEFT JOIN personnel_levels l ON l.id=m.personnel_level_id AND l.workspace_id=m.workspace_id AND l.active
+        WHERE m.workspace_id=$2 AND m.user_id=$1 AND m.status='active'
+          AND (m.role='hr' OR l.rank >= COALESCE(
+            (SELECT min(rank) FROM personnel_levels WHERE workspace_id=$2 AND active AND lower(trim(label))='hr'),
+            (SELECT min(hl.rank) FROM workspace_memberships hm JOIN personnel_levels hl ON hl.id=hm.personnel_level_id AND hl.workspace_id=hm.workspace_id AND hl.active WHERE hm.workspace_id=$2 AND hm.role='hr' AND hm.status='active'))))"#,
+        vec![actor.id.into(),actor.workspace_id.into()])).await?.ok_or_else(ApiError::forbidden)?;
+    Ok(row.try_get_by_index(0)?)
+}
+
+pub async fn evidence_access(State(state):State<AppState>,actor:WorkspacePrincipal)->Result<Json<Value>> {
+    Ok(Json(json!({"can_view_others":can_view_signature_evidence(&state.db,&actor).await?})))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct EvidenceRequest { signature_ids: Vec<Uuid> }
+
+pub async fn evidence(State(state):State<AppState>,actor:WorkspacePrincipal,Json(body):Json<EvidenceRequest>)->Result<Json<Value>> {
+    if body.signature_ids.is_empty() || body.signature_ids.len()>100 {
+        return Err(ApiError::bad("Select between 1 and 100 signed documents"));
+    }
+    let unique:std::collections::HashSet<_>=body.signature_ids.iter().copied().collect();
+    if unique.len()!=body.signature_ids.len() {return Err(ApiError::bad("Select each signed document only once"));}
+    let tx=state.db.begin().await?;
+    let can_view_others=can_view_signature_evidence(&tx,&actor).await?;
+    let rows=tx.query_all(statement(r#"SELECT jsonb_build_object(
+      'id',sig.id,'user_id',sig.user_id,'display_name',u.display_name,'legal_name',u.legal_name,
+      'typed_name',sig.typed_name,'signed_at',sig.consented_at,'server_received_at',sig.server_received_at,
+      'signature_svg',sig.signature_svg,'document_sha256',sig.document_sha256,
+      'answers',sig.answers_json,'fields',v.form_schema_json,'title',t.title,
+      'version_id',v.id,'version_number',v.version_number,'body_markdown',v.body_markdown)
+      FROM term_signatures sig JOIN term_versions v ON v.id=sig.term_version_id
+      JOIN terms t ON t.id=v.term_id JOIN users u ON u.id=sig.user_id
+      JOIN workspace_memberships m ON m.user_id=sig.user_id AND m.workspace_id=t.workspace_id
+      WHERE t.workspace_id=$1 AND sig.id=ANY($2::uuid[]) AND ($3 OR sig.user_id=$4)
+      ORDER BY u.display_name,t.title,v.version_number,sig.id"#,
+      vec![actor.workspace_id.into(),body.signature_ids.clone().into(),can_view_others.into(),actor.id.into()])).await?;
+    if rows.len()!=body.signature_ids.len() { return Err(ApiError::forbidden()); }
+    let records:Vec<Value>=rows.into_iter().map(|row|row.try_get_by_index(0)).collect::<std::result::Result<_,_>>()?;
+    audit(&tx,&actor,"term.signature_evidence_viewed","workspace",actor.workspace_id,json!({"signature_ids":body.signature_ids})).await?;
+    tx.commit().await?;
     Ok(Json(json!(records)))
 }
 
@@ -270,7 +320,7 @@ pub async fn sign(
 }
 
 #[derive(Deserialize)]
-pub struct ComplianceQuery {page:Option<i64>,page_size:Option<i64>,sort:Option<String>,order:Option<String>}
+pub struct ComplianceQuery {page:Option<i64>,page_size:Option<i64>,sort:Option<String>,order:Option<String>,history:Option<bool>}
 pub async fn compliance(
     State(state): State<AppState>,
     actor: WorkspacePrincipal,
@@ -279,18 +329,21 @@ pub async fn compliance(
     let column=match query.sort.as_deref().unwrap_or("display_name") {"display_name"=>"u.display_name","title"=>"t.title","version_number"=>"v.version_number","signed_at"=>"sig.consented_at",_=>return Err(ApiError::bad("Invalid compliance sort column"))};
     let direction=match query.order.as_deref().unwrap_or("asc") {"asc"=>"ASC","desc"=>"DESC",_=>return Err(ApiError::bad("Invalid sort order"))};
     let page=super::Page{page:query.page,page_size:query.page_size};
+    let can_view_all=can_view_signature_evidence(&state.db,&actor).await?;
+    let history=query.history.unwrap_or(false);
+    if history && !can_view_all {return Err(ApiError::forbidden());}
     let sql=format!(r#"SELECT jsonb_build_object('user_id',u.id,'display_name',u.display_name,'term_id',t.id,
-           'title',t.title,'version_number',v.version_number,'signed_at',sig.consented_at)
+           'title',t.title,'version_number',v.version_number,'signed_at',sig.consented_at,'signature_id',sig.id)
            FROM users u JOIN workspace_memberships m ON m.user_id=u.id AND m.workspace_id=$2
            JOIN terms t ON t.workspace_id=m.workspace_id
-           JOIN term_versions v ON v.term_id=t.id AND v.published_at IS NOT NULL AND v.superseded_at IS NULL
+           JOIN term_versions v ON v.term_id=t.id AND v.published_at IS NOT NULL
            LEFT JOIN term_signatures sig ON sig.term_version_id=v.id AND sig.user_id=u.id
-           WHERE u.status='active' AND visible_workspace_person($1,$2,u.id,'terms.read_compliance')
-             AND applicable_workspace_term(t.id,u.id,$2)
+           WHERE ($5 OR visible_workspace_person($1,$2,u.id,'terms.read_compliance'))
+             AND (($6 AND sig.id IS NOT NULL) OR (NOT $6 AND u.status='active' AND v.superseded_at IS NULL AND applicable_workspace_term(t.id,u.id,$2)))
            ORDER BY {column} {direction} NULLS LAST,u.id,t.id LIMIT $3 OFFSET $4"#);
     let rows=state.db.query_all(statement(
         &sql,
-        vec![actor.id.into(),actor.workspace_id.into(),page.limit().into(),page.offset().into()],
+        vec![actor.id.into(),actor.workspace_id.into(),page.limit().into(),page.offset().into(),can_view_all.into(),history.into()],
     )).await?;
     let records: Vec<Value> = rows
         .into_iter()

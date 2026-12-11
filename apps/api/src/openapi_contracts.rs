@@ -13,6 +13,7 @@ pub fn enrich(document: &mut Value) {
     let boolean=json!({"type":"boolean"});
     let object=json!({"type":"object","additionalProperties":true});
     let contracts = [
+        ("/api/v1/terms/signatures/batch","post",json!({"type":"object","required":["signature_ids"],"properties":{"signature_ids":{"type":"array","minItems":1,"maxItems":100,"uniqueItems":true,"items":uuid}},"additionalProperties":false})),
         ("/api/v1/hiring/approval-settings","put",json!({"type":"object","required":["require_interview_approval","require_hiring_approval"],"properties":{"require_interview_approval":boolean,"require_hiring_approval":boolean},"additionalProperties":false})),
         ("/api/v1/hiring/authorizations/{user}","put",json!({"type":"object","required":["can_schedule_interviews","can_approve_applications"],"properties":{"can_schedule_interviews":boolean,"can_approve_applications":boolean},"additionalProperties":false})),
         ("/api/v1/push/admin-config","put",json!({"type":"object","required":["subject"],"properties":{"subject":{"type":"string","description":"Operator contact as mailto: address or HTTPS URL","maxLength":500}},"additionalProperties":false})),
@@ -88,12 +89,12 @@ pub fn enrich(document: &mut Value) {
         ("/api/v1/applications",vec![("sort","Application sort column"),("order","asc or desc"),("status","Application status"),("in_progress","true to show active applications")]),
         ("/api/v1/volunteer/entries",vec![("sort","Volunteer entry sort column"),("order","asc or desc"),("event_id","Event UUID"),("mine","true for only my entries")]),
         ("/api/v1/audit-events",vec![("sort","Audit sort column"),("order","asc or desc")]),
-        ("/api/v1/terms/compliance",vec![("sort","Compliance sort column"),("order","asc or desc")]),
+        ("/api/v1/terms/compliance",vec![("sort","Compliance sort column"),("order","asc or desc"),("history","Include all signed versions; HR and higher only")]),
         ("/api/v1/bulk-changes",vec![("sort","Bulk history sort column"),("order","asc or desc")]),
     ] {
         let target=document["paths"][path]["get"]["parameters"].as_array_mut().unwrap();
         for (name,description) in parameters {
-            let schema=match name {"event_id"=>json!({"type":"string","format":"uuid"}),"mine"|"in_progress"=>json!({"type":"boolean"}),_=>json!({"type":"string"})};
+            let schema=match name {"event_id"=>json!({"type":"string","format":"uuid"}),"mine"|"in_progress"|"history"=>json!({"type":"boolean"}),_=>json!({"type":"string"})};
             target.push(json!({"name":name,"in":"query","required":false,"description":description,"schema":schema}));
         }
     }

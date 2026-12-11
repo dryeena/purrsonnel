@@ -33,6 +33,7 @@ impl MigratorTrait for Migrator {
    Box::new(SqlMigration{name:"m20261130_000016_workspace_skills",sql:include_str!("../migrations/0016_workspace_skills.sql")}),
    Box::new(SqlMigration{name:"m20261201_000017_push_contact",sql:include_str!("../migrations/0017_push_contact.sql")}),
    Box::new(SqlMigration{name:"m20261202_000018_hiring_approvals",sql:include_str!("../migrations/0018_hiring_approvals.sql")}),
+   Box::new(SqlMigration{name:"m20261210_000019_terms_compliance_leads",sql:include_str!("../migrations/0019_terms_compliance_leads.sql")}),
   ]
  }
 }

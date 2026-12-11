@@ -21,6 +21,8 @@ import { api } from '../../services/api-client';
 import type { Row } from '../../types/api';
 
 import { ComplianceTable } from './compliance-table';
+import type { SignedDocument } from './signed-document';
+import { signatureImage } from './signed-document';
 
 export function Terms(_: { path?: string }) {
   const me = useAuth();
@@ -32,6 +34,9 @@ export function Terms(_: { path?: string }) {
   const [policyFields, setPolicyFields] = useState<Row[]>([]);
   const { data: mine, error, loading } = useData<Row[]>('/terms/applicable');
   const { data: managed } = useData<Row[]>(can(me, 'terms.manage') ? '/terms' : null);
+  const { data: evidenceAccess } = useData<{ can_view_others: boolean }>(
+    '/terms/signatures/access',
+  );
   const pending = mine?.filter((t) => !t.signed_at).length || 0;
   const current = mine?.filter((t) => (tab === 'signed' ? !!t.signed_at : !t.signed_at)) || [];
   return (
@@ -53,7 +58,9 @@ export function Terms(_: { path?: string }) {
           ['required', `Required for me${pending ? ` · ${pending}` : ''}`],
           ['signed', 'Acknowledged'],
           ...(can(me, 'terms.manage') ? [['manage', 'Manage policies']] : []),
-          ...(can(me, 'terms.read_compliance') ? [['compliance', 'Compliance']] : []),
+          ...(can(me, 'terms.read_compliance') || evidenceAccess?.can_view_others
+            ? [['compliance', 'Compliance']]
+            : []),
         ].map(([key, label]) => (
           <button
             type="button"
@@ -166,10 +173,40 @@ export function Terms(_: { path?: string }) {
           <div class="document-body">{document.body_markdown}</div>
           <p class="hash-line">Document SHA-256: {document.body_sha256}</p>
           {document.signed_at ? (
-            <div class="success-box">
-              <Icon name="check" /> Acknowledged by {document.typed_name} on{' '}
-              {date(document.signed_at, true)}.
-            </div>
+            <>
+              <div class="success-box">
+                <Icon name="check" /> Acknowledged by {document.typed_name} on{' '}
+                {new Date(document.signed_at).toLocaleString()}.
+              </div>
+              {(document.fields || []).map((field: Row) => (
+                <p key={field.key}>
+                  <strong>{field.label}:</strong>{' '}
+                  {String(document.answers?.[field.key] ?? 'Not provided')}
+                </p>
+              ))}
+              {document.signature_svg ? (
+                <img
+                  src={signatureImage(document.signature_svg)}
+                  alt={`Signature of ${document.typed_name}`}
+                  style={{ maxWidth: '100%', width: '300px' }}
+                />
+              ) : (
+                <p>No drawn signature was recorded for this older acknowledgment.</p>
+              )}
+              {document.signature_id && (
+                <Action
+                  action={async () => {
+                    const records = await api<SignedDocument[]>('/terms/signatures/batch', 'POST', {
+                      signature_ids: [document.signature_id],
+                    });
+                    const { downloadSignedDocuments } = await import('./signed-pdf');
+                    await downloadSignedDocuments(records);
+                  }}
+                >
+                  Download PDF
+                </Action>
+              )}
+            </>
           ) : (
             <Form
               fields={[

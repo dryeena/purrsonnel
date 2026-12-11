@@ -44,6 +44,7 @@ pub fn router(s:AppState)->Router {
  .route("/levels",get(detail::levels).post(workspace_permissions::create_level)).route("/levels/{id}",axum::routing::patch(workspace_permissions::update_level)).route("/position-levels/{id}",axum::routing::patch(workspace_permissions::map_level))
  .route("/form-templates",get(workspace_hiring::templates).post(workspace_hiring::create_template)).route("/form-templates/{id}/versions",post(workspace_hiring::template_version))
  .route("/terms/applicable",get(terms::applicable)).route("/terms/compliance",get(terms::compliance))
+ .route("/terms/signatures/access",get(terms::evidence_access)).route("/terms/signatures/batch",post(terms::evidence))
  .route("/terms",get(terms::list).post(terms::create)).route("/terms/{id}/versions",post(terms::version)).route("/terms/{id}/publish",post(terms::publish)).route("/term-versions/{id}/sign",post(terms::sign))
  .route("/volunteer/entries",get(workspace_volunteers::list).post(workspace_volunteers::create))
  .route("/volunteer/entries/{id}",get(workspace_volunteers::get).patch(workspace_volunteers::edit)).route("/volunteer/entries/{id}/reopen",post(workspace_volunteers::reopen))
