@@ -57,3 +57,15 @@ fn entry()->Entry{Entry{department_id:Uuid::new_v4(),event_edition_id:None,work_
  for minutes in [-1,14,43201,i64::MAX]{assert!(resolve_schedule(input(minutes),now).is_err());}
  let mut conflicting=input(30);conflicting.reminder_at=Some(now+chrono::Duration::hours(1));assert!(resolve_schedule(conflicting,now).is_err());
 }
+#[test]
+fn public_demo_origin_requires_explicit_development_opt_in_and_tunnel_hostname() {
+ use purrsonnel_api::config::Config;
+ let origin="https://example-demo.trycloudflare.com";
+ assert!(Config::public_demo_origin("development",true,true,origin));
+ assert!(!Config::public_demo_origin("production",true,true,origin));
+ assert!(!Config::public_demo_origin("development",true,false,origin));
+ assert!(!Config::public_demo_origin("development",false,true,origin));
+ for invalid in ["http://example.trycloudflare.com","https://evil.example","https://example.trycloudflare.com.evil.test","https://example.trycloudflare.com/path","https://a.b.trycloudflare.com"] {
+  assert!(!Config::public_demo_origin("development",true,true,invalid));
+ }
+}

@@ -1,0 +1,47 @@
+# Disposable public showcase: isolated database, fictional identities, no production authentication.
+# Set PUBLIC_DEMO_ORIGIN to the tunnel URL and PUBLIC_DEMO_DB_PASSWORD to a random secret.
+name: purrsonnel-public-demo
+services:
+  tunnel:
+    image: cloudflare/cloudflared:latest
+    restart: unless-stopped
+    command: tunnel --no-autoupdate --url http://web:8080
+  db:
+    image: postgres:17-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: purrsonnel
+      POSTGRES_PASSWORD: ${PUBLIC_DEMO_DB_PASSWORD:?Set a random demo database password}
+      POSTGRES_DB: purrsonnel_demo
+    volumes:
+      - demo_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U purrsonnel -d purrsonnel_demo"]
+      interval: 3s
+      timeout: 3s
+      retries: 30
+  api:
+    image: purrsonnel-api:0.1.0
+    restart: unless-stopped
+    init: true
+    environment:
+      APP_ENV: development
+      DEV_AUTH_ENABLED: "true"
+      DEV_AUTH_ALLOW_PUBLIC_DEMO: "true"
+      DEV_AUTH_DEFAULT_USER: dev.hr@purrsonnel.local
+      DATABASE_URL: postgres://purrsonnel:${PUBLIC_DEMO_DB_PASSWORD:?Set a random demo database password}@db:5432/purrsonnel_demo
+      API_BIND: 0.0.0.0:3000
+      APP_PUBLIC_ORIGIN: ${PUBLIC_DEMO_ORIGIN:?Set the HTTPS quick tunnel origin}
+      WEB_PUSH_ENABLED: "false"
+    depends_on:
+      db: {condition: service_healthy}
+    security_opt: ["no-new-privileges:true"]
+    cap_drop: ["ALL"]
+  web:
+    image: purrsonnel-web:0.1.0
+    restart: unless-stopped
+    depends_on:
+      api: {condition: service_healthy}
+    security_opt: ["no-new-privileges:true"]
+volumes:
+  demo_data:

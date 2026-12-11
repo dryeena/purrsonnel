@@ -77,6 +77,9 @@ pub async fn list(
       WHERE x.workspace_id=$2 AND ($3::uuid IS NULL OR x.event_edition_id=$3)
         AND (has_workspace_permission($1,$2,'people.read',x.department_id)
           OR EXISTS(SELECT 1 FROM event_shift_assignments a WHERE a.shift_id=x.id AND a.user_id=$1)
+          OR (e.active AND (SELECT count(*) FROM event_shift_assignments a WHERE a.shift_id=x.id)<x.slots
+              AND EXISTS(SELECT 1 FROM workspace_memberships m WHERE m.user_id=$1 AND m.workspace_id=$2
+                  AND m.status='active' AND m.personnel_level_id IS NOT NULL))
           OR (e.active AND EXISTS(SELECT 1 FROM workspace_memberships m WHERE m.user_id=$1
               AND m.workspace_id=$2 AND m.status='active' AND m.volunteer_eligible AND m.personnel_level_id IS NULL)))
       ORDER BY x.starts_at,d.name,x.id"#;

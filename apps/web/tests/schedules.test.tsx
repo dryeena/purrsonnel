@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor } from '@testing-library/preact';
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/preact';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { Schedules } from '../src/features/schedules';
@@ -32,6 +32,32 @@ function showSchedule(response: Response) {
   );
 }
 describe('schedules', () => {
+  it('shows staff their own shifts first and lets them browse openings in another department', async () => {
+    const start = new Date();
+    start.setHours(10, 0, 0, 0);
+    const shift = {
+      department_id: 'reg',
+      department: 'Registration',
+      event: 'FWA',
+      starts_at: start.toISOString(),
+      ends_at: new Date(start.getTime() + 3600000).toISOString(),
+      assigned: [],
+      assigned_count: 0,
+      slots: 2,
+    };
+    showSchedule(
+      new Response(
+        JSON.stringify([
+          { ...shift, id: 'mine', title: 'My shift', claimed_by_me: true },
+          { ...shift, id: 'open', title: 'Open shift', claimed_by_me: false },
+        ]),
+      ),
+    );
+    expect(await screen.findByText('My shift')).toBeVisible();
+    expect(screen.queryByText('Open shift')).not.toBeInTheDocument();
+    fireEvent.change(screen.getByLabelText('Schedule view'), { target: { value: 'openings' } });
+    expect(await screen.findByText('Open shift')).toBeVisible();
+  });
   it('uses a consistent color for each department without duplicating shifts', async () => {
     const start = new Date();
     start.setHours(10, 0, 0, 0);
@@ -60,6 +86,7 @@ describe('schedules', () => {
         ]),
       ),
     );
+    fireEvent.change(screen.getByLabelText('Schedule view'), { target: { value: 'openings' } });
     const first = await screen.findByRole('button', { name: /First/ });
     const second = screen.getByRole('button', { name: /Second/ });
     const third = screen.getByRole('button', { name: /Third/ });
@@ -113,6 +140,7 @@ describe('schedules', () => {
         ]),
       ),
     );
+    fireEvent.change(screen.getByLabelText('Schedule view'), { target: { value: 'openings' } });
     const card = await screen.findByRole('button', { name: /Desk coverage/ });
     fireEvent.click(card);
     expect(screen.getByRole('dialog', { name: 'Desk coverage' })).toBeVisible();
@@ -147,6 +175,7 @@ describe('schedules', () => {
         ]),
       ),
     );
+    fireEvent.change(screen.getByLabelText('Schedule view'), { target: { value: 'openings' } });
     expect(await screen.findByText('Welcome')).toBeVisible();
     fireEvent.click(screen.getByRole('button', { name: /Welcome/ }));
     expect(screen.getByRole('button', { name: 'Claim opening' })).toBeVisible();
@@ -187,6 +216,7 @@ describe('schedules', () => {
         <Schedules />
       </AuthContext.Provider>,
     );
+    fireEvent.change(screen.getByLabelText('Schedule view'), { target: { value: 'openings' } });
     fireEvent.click(await screen.findByRole('button', { name: /Welcome/ }));
     fireEvent.click(screen.getByRole('button', { name: 'Assign staff' }));
     const picker = await screen.findByRole('combobox', { name: 'Staff member' });
@@ -254,7 +284,9 @@ describe('schedules', () => {
     const slots = await screen.findAllByRole('button', { name: /^Add shift / });
     fireEvent.click(slots[0]);
     fireEvent.change(screen.getAllByLabelText(/^Event/)[1], { target: { value: 'event' } });
-    fireEvent.change(screen.getByLabelText(/^Department/), { target: { value: 'reg' } });
+    fireEvent.change(within(screen.getByRole('dialog')).getByLabelText(/^Department/), {
+      target: { value: 'reg' },
+    });
     fireEvent.input(screen.getByLabelText(/^Shift title/), { target: { value: 'Welcome desk' } });
     const starts = (screen.getByLabelText(/^Starts/) as HTMLInputElement).value;
     const end = new Date(starts);

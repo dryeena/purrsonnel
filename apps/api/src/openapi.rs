@@ -30,6 +30,7 @@ pub async fn document()->Json<serde_json::Value>{
   ("/api/v1/schedules","get","List shifts"),("/api/v1/schedules","post","Create shift"),("/api/v1/schedules/staff","get","Find staff for assignment"),("/api/v1/schedules/{id}/claim","post","Claim opening"),("/api/v1/schedules/{id}/assignments","post","Assign staff"),
   ("/api/v1/requests","get","List requests"),("/api/v1/requests","post","Send request"),("/api/v1/requests/{id}","get","Request details"),
   ("/api/v1/positions","get","List positions"),("/api/v1/applications","get","List applications"),("/api/v1/interviews","get","List interviews"),
+  ("/api/v1/hiring/approval-settings","get","Get hiring approval settings"),("/api/v1/hiring/approval-settings","put","Set hiring approval settings"),("/api/v1/hiring/authorizations/{user}","put","Authorize a staff member for hiring actions"),
   ("/api/v1/terms/applicable","get","Applicable policies"),("/api/v1/volunteer/entries","get","Volunteer entries"),("/api/v1/volunteer/reports/hours","get","Volunteer hours report"),
   ("/api/v1/permission-thresholds","get","Permission minimum levels"),("/api/v1/permission-thresholds","put","Set permission minimum level"),
   ("/api/v1/notifications","get","List notifications"),("/api/v1/notifications/{id}/read","post","Mark notification read"),

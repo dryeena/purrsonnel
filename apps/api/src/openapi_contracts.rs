@@ -13,6 +13,8 @@ pub fn enrich(document: &mut Value) {
     let boolean=json!({"type":"boolean"});
     let object=json!({"type":"object","additionalProperties":true});
     let contracts = [
+        ("/api/v1/hiring/approval-settings","put",json!({"type":"object","required":["require_interview_approval","require_hiring_approval"],"properties":{"require_interview_approval":boolean,"require_hiring_approval":boolean},"additionalProperties":false})),
+        ("/api/v1/hiring/authorizations/{user}","put",json!({"type":"object","required":["can_schedule_interviews","can_approve_applications"],"properties":{"can_schedule_interviews":boolean,"can_approve_applications":boolean},"additionalProperties":false})),
         ("/api/v1/push/admin-config","put",json!({"type":"object","required":["subject"],"properties":{"subject":{"type":"string","description":"Operator contact as mailto: address or HTTPS URL","maxLength":500}},"additionalProperties":false})),
         ("/api/v1/users","post",json!({"type":"object","required":["display_name"],"properties":{"display_name":{"type":"string","maxLength":120},"email":{"type":["string","null"],"format":"email"},"position_posting_id":optional_uuid,"unverified_myfwa_id":{"type":["string","null"]},"answers_json":{"type":["object","null"],"additionalProperties":true}},"additionalProperties":false})),
         ("/api/v1/push/subscriptions","post",json!({"type":"object","required":["endpoint","keys"],"properties":{"endpoint":{"type":"string","format":"uri"},"keys":{"type":"object","required":["p256dh","auth"],"properties":{"p256dh":text,"auth":text},"additionalProperties":false}},"additionalProperties":false})),

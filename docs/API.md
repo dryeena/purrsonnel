@@ -81,6 +81,8 @@ Navigation-only staff QR uses `${window.location.origin}/volunteer` with no toke
 
 ## Positions, forms, applications, interviews
 
+Workspace HR can configure advance authorization through `GET`/`PUT /hiring/approval-settings` and `PUT /hiring/authorizations/{user}`. The two switches independently require HR authorization before a non-HR staff member schedules interviews or approves applications. Authorizations are scoped to the workspace, can be revoked, and do not grant the underlying rank-based permissions. Denials are not restricted by the approval switch. System administrators and workspace HR can act without these advance authorizations.
+
 | Method/path | Request | Checks / response |
 | --- | --- | --- |
 | `GET /positions` | `page,page_size` | Open postings or `positions.manage` scope; question snapshot, redacted application count |

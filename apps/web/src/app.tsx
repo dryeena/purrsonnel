@@ -354,7 +354,7 @@ export function App() {
             </Router>
           </main>
           <footer class="app-footer">
-            <span>Purrsonnel · People make the magic happen.</span>
+            <span>Made by The Evolve Team</span>
             <span>
               {workspaces.find((workspace) => workspace.id === identity.workspace_id)?.name ||
                 'Workspace'}{' '}

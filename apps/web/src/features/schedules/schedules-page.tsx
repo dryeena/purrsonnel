@@ -1,5 +1,5 @@
 import { Fragment } from 'preact';
-import { useState } from 'preact/hooks';
+import { useEffect, useRef, useState } from 'preact/hooks';
 
 import { Action, Empty, ErrorBox, Form, Icon, Loading, Modal, PageHead } from '../../components/ui';
 import { useData } from '../../hooks/use-data';
@@ -8,9 +8,16 @@ import { date } from '../../lib/date';
 import { refresh } from '../../lib/events';
 import { api } from '../../services/api-client';
 import type { Row } from '../../types/api';
+
+import { ScheduleFilters } from './schedule-filters';
+import { ShiftEditor } from './shift-editor';
 export function Schedules(_: { path?: string }) {
   const me = useAuth(),
     [eventId, setEventId] = useState(''),
+    [departmentId, setDepartmentId] = useState(me.user.primary_department_id || ''),
+    [view, setView] = useState(
+      me.grants.some((grant) => grant.permission === 'people.edit') ? 'department' : 'mine',
+    ),
     [add, setAdd] = useState(false),
     [week, setWeek] = useState(() => {
       const d = new Date();
@@ -30,6 +37,36 @@ export function Schedules(_: { path?: string }) {
   const { data: people } = useData<Row[]>(
     assign ? '/schedules/staff?department_id=' + assign.department_id : null,
   );
+  const positionedEvent = useRef('');
+  const hasManagement = me.grants.some((grant) => grant.permission === 'people.edit');
+  const primaryDepartment = me.user.primary_department_id;
+  useEffect(() => {
+    setDepartmentId(primaryDepartment || '');
+    setView(hasManagement ? 'department' : 'mine');
+    setEventId('');
+    positionedEvent.current = '';
+  }, [me.workspace_id, primaryDepartment, hasManagement]);
+  useEffect(() => {
+    if (!eventId || positionedEvent.current === eventId) return;
+    const event = org?.events.find((entry: Row) => entry.id === eventId);
+    const firstShift = data
+      ?.filter((shift) => shift.event_edition_id === eventId)
+      .map((shift) => shift.starts_at)
+      .sort()[0];
+    const startValue = event?.starts_at || firstShift;
+    if (startValue) {
+      const start = new Date(startValue);
+      start.setHours(0, 0, 0, 0);
+      if (event?.starts_at) start.setDate(start.getDate() - 1);
+      setWeek(start);
+      positionedEvent.current = eventId;
+    }
+  }, [eventId, org, data]);
+  const visibleShifts = data?.filter((shift) => {
+    if (view === 'mine') return shift.claimed_by_me;
+    if (departmentId && shift.department_id !== departmentId) return false;
+    return view !== 'openings' || shift.assigned_count < shift.slots;
+  });
   const departments =
     org?.departments.filter((d: Row) =>
       me.grants.some(
@@ -96,30 +133,20 @@ export function Schedules(_: { path?: string }) {
           </button>
         )}
       </PageHead>
-      <label class="field">
-        Event
-        <select
-          value={eventId}
-          onChange={(e) => {
-            const id = e.currentTarget.value;
-            setEventId(id);
-            const event = org?.events.find((entry: Row) => entry.id === id);
-            if (event?.starts_at) {
-              const start = new Date(event.starts_at);
-              start.setHours(0, 0, 0, 0);
-              start.setDate(start.getDate() - 1);
-              setWeek(start);
-            }
-          }}
-        >
-          <option value="">All active events</option>
-          {org?.events.map((e: Row) => (
-            <option key={e.id} value={e.id}>
-              {e.name}
-            </option>
-          ))}
-        </select>
-      </label>
+      <ScheduleFilters
+        events={org?.events || []}
+        departments={org?.departments || []}
+        eventId={eventId}
+        departmentId={departmentId}
+        view={view}
+        canManage={departments.length > 0}
+        onEvent={(id) => {
+          positionedEvent.current = '';
+          setEventId(id);
+        }}
+        onDepartment={setDepartmentId}
+        onView={setView}
+      />
       <section class="schedule-calendar" aria-label="Weekly shift calendar">
         {departments.length > 0 && (
           <p class="small-note">
@@ -183,7 +210,7 @@ export function Schedules(_: { path?: string }) {
                   const slot = new Date(day);
                   slot.setHours(Math.floor(interval / 2), (interval % 2) * 30);
                   const shifts =
-                    data?.filter((s) => {
+                    visibleShifts?.filter((s) => {
                       const starts = new Date(s.starts_at);
                       return (
                         starts.getFullYear() === slot.getFullYear() &&
@@ -291,7 +318,7 @@ export function Schedules(_: { path?: string }) {
         <ErrorBox message={error} />
       ) : loading ? (
         <Loading />
-      ) : !data?.length ? (
+      ) : !visibleShifts?.length ? (
         <Empty title="No shifts scheduled yet">Choose an event and add the first shift.</Empty>
       ) : null}
       {assign && (
@@ -316,75 +343,20 @@ export function Schedules(_: { path?: string }) {
         </Modal>
       )}
       {add && (
-        <Modal title="Add a shift" onClose={() => setAdd(false)}>
-          <Form
-            submit="Publish shift"
-            fields={[
-              {
-                name: 'event_edition_id',
-                label: 'Event',
-                type: 'select',
-                required: true,
-                value: copyShift?.event_edition_id || eventId,
-                options: org?.events.map((e: Row) => ({ value: e.id, label: e.name })),
-              },
-              {
-                name: 'department_id',
-                label: 'Department',
-                type: 'select',
-                required: true,
-                value: copyShift?.department_id,
-                options: departments.map((d: Row) => ({ value: d.id, label: d.name })),
-              },
-              { name: 'title', label: 'Shift title', required: true, value: copyShift?.title },
-              {
-                name: 'starts_at',
-                label: 'Starts',
-                type: 'datetime-local',
-                required: true,
-                value: selectedStart,
-              },
-              {
-                name: 'ends_at',
-                label: 'Ends',
-                type: 'datetime-local',
-                required: true,
-                value:
-                  copyShift && selectedStart
-                    ? localInput(
-                        new Date(
-                          new Date(selectedStart).getTime() +
-                            (new Date(copyShift.ends_at).getTime() -
-                              new Date(copyShift.starts_at).getTime()),
-                        ),
-                      )
-                    : selectedStart
-                      ? localInput(new Date(new Date(selectedStart).getTime() + 60 * 60 * 1000))
-                      : undefined,
-              },
-              { name: 'location_label', label: 'Location', value: copyShift?.location_label },
-              {
-                name: 'slots',
-                label: 'Openings',
-                type: 'number',
-                required: true,
-                value: copyShift?.slots ?? 1,
-                min: 1,
-                max: 200,
-              },
-            ]}
-            onSubmit={async (b) => {
-              await api('/schedules', 'POST', {
-                ...b,
-                starts_at: new Date(b.starts_at).toISOString(),
-                ends_at: new Date(b.ends_at).toISOString(),
-              });
-              setLastShift({ ...b });
-              setAdd(false);
-              refresh();
-            }}
-          />
-        </Modal>
+        <ShiftEditor
+          copyShift={copyShift}
+          eventId={eventId}
+          departmentId={departmentId}
+          org={org}
+          departments={departments}
+          selectedStart={selectedStart}
+          localInput={localInput}
+          onClose={() => setAdd(false)}
+          onSaved={(shift) => {
+            setLastShift(shift);
+            setAdd(false);
+          }}
+        />
       )}
     </>
   );

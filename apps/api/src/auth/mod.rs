@@ -221,6 +221,8 @@ pub async fn csrf(
             || path == "/api/v1/auth/dev/switch"
             || path == "/api/auth/dev/switch"
             || path.starts_with("/api/v1/schedules/")
+            || path == "/api/v1/hiring/approval-settings"
+            || path.starts_with("/api/v1/hiring/authorizations/")
             || path == "/api/v1/terms"
             || path.starts_with("/api/v1/terms/")
             || path.starts_with("/api/v1/term-versions/")

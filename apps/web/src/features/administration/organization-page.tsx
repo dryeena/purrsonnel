@@ -19,11 +19,31 @@ import { api } from '../../services/api-client';
 import type { Row } from '../../types/api';
 import { DepartmentEditor } from '../lifecycle';
 
+import { DivisionEditor } from './division-editor';
+
 export function Organization(_: { path?: string }) {
   const me = useAuth();
   const { data, error, loading } = useData<Row>('/organization/tree');
   const [create, setCreate] = useState('');
   const [department, setDepartment] = useState<Row | null>(null);
+  const [divisionEdit, setDivisionEdit] = useState<Row | null>(null);
+  const [seeAll, setSeeAll] = useState(false);
+  const primaryDepartment = me.user.primary_department_id;
+  const ownDepartments = new Set<string>(
+    [...(me.user.departments || []).map((d: Row) => d.id), primaryDepartment].filter(Boolean),
+  );
+  const ownDivision = data?.departments.find((d: Row) => d.id === primaryDepartment)?.division_id;
+  const isDivisionHead = data?.divisions.some(
+    (division: Row) => division.lead_user_id === me.user.id,
+  );
+  const canReadDepartment = (department: Row) =>
+    me.grants.some(
+      (grant) =>
+        grant.permission === 'people.read' &&
+        (grant.scope_type === 'global' ||
+          (grant.scope_type === 'department' && grant.scope_id === department.id) ||
+          (grant.scope_type === 'division' && grant.scope_id === department.division_id)),
+    );
   const { data: members } = useData<Row[]>(
     department ? `/departments/${department.id}/members` : null,
   );
@@ -34,6 +54,9 @@ export function Organization(_: { path?: string }) {
         title="Organization"
         description="A place for every team, and a clear view of how we fit together."
       >
+        <button type="button" class="button secondary" onClick={() => setSeeAll(!seeAll)}>
+          {seeAll ? 'My organization' : 'See all'}
+        </button>
         {can(me, 'organization.manage') && (
           <>
             <button type="button" class="button secondary" onClick={() => setCreate('division')}>
@@ -60,8 +83,16 @@ export function Organization(_: { path?: string }) {
               description: 'Teams that work across the organization.',
             },
           ].map((division: Row) => {
-            const deps = data?.departments.filter((d: Row) => d.division_id === division.id) || [];
-            return deps.length ? (
+            const deps =
+              data?.departments.filter(
+                (d: Row) =>
+                  d.division_id === division.id &&
+                  (seeAll || ownDepartments.has(d.id) || (isDivisionHead && canReadDepartment(d))),
+              ) || [];
+            const showDivision = seeAll
+              ? division.id || deps.length
+              : deps.length > 0 || (division.id === ownDivision && !!primaryDepartment);
+            return showDivision ? (
               <section key={division.id ?? 'independent'} class="division-section">
                 <div class="division-heading">
                   <span class="stat-icon plum">
@@ -70,8 +101,18 @@ export function Organization(_: { path?: string }) {
                   <div>
                     <h2>{division.name}</h2>
                     <p>{division.description}</p>
+                    {division.id && <p>Head: {division.lead_name || 'Unassigned'}</p>}
                   </div>
                   <Badge>{deps.length} departments</Badge>
+                  {division.id && can(me, 'organization.manage') && (
+                    <button
+                      type="button"
+                      class="button secondary small-button"
+                      onClick={() => setDivisionEdit(division)}
+                    >
+                      Edit division
+                    </button>
+                  )}
                 </div>
                 <div class="card-grid">
                   {deps.map((d: Row) => (
@@ -103,6 +144,11 @@ export function Organization(_: { path?: string }) {
               </section>
             ) : null;
           })}
+          {!seeAll && !primaryDepartment && !isDivisionHead && (
+            <p class="muted">
+              You have no primary department. Select See all to browse the organization.
+            </p>
+          )}
           <div class="info-note">
             <Icon name="organization" />
             <span>
@@ -139,6 +185,9 @@ export function Organization(_: { path?: string }) {
             }}
           />
         </Modal>
+      )}
+      {divisionEdit && (
+        <DivisionEditor division={divisionEdit} onClose={() => setDivisionEdit(null)} />
       )}
       {department && (
         <Modal title={department.name} onClose={() => setDepartment(null)} wide>

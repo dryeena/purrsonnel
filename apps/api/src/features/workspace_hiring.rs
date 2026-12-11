@@ -602,6 +602,7 @@ pub async fn schedule(
     actor
         .require(&state, "interviews.manage", Some(department))
         .await?;
+    super::hiring_approvals::require_advance_approval(&tx, &actor, true).await?;
     if !["submitted", "screening", "interviewing"]
         .contains(&row.try_get::<String>("", "status")?.as_str())
     {
@@ -662,7 +663,7 @@ pub async fn applications(
     let direction=match query.order.as_deref().unwrap_or("desc") {"asc"=>"ASC","desc"=>"DESC",_=>return Err(ApiError::bad("Invalid sort order"))};
     if query.status.as_deref().is_some_and(|s|!["draft","submitted","screening","interviewing","offered","approved","rejected","withdrawn"].contains(&s)){return Err(ApiError::bad("Invalid application status"));}
     let page=Page{page:query.page,page_size:query.page_size};
-    let statement=format!("SELECT (to_jsonb(a)-'answers_json')||jsonb_build_object('applicant_name',u.display_name,'position',p.title,'department',d.name,'department_id',d.id,'hiring_owner_user_id',p.hiring_owner_user_id) FROM applications a JOIN users u ON u.id=a.applicant_user_id JOIN position_postings p ON p.id=a.position_posting_id JOIN departments d ON d.id=p.department_id WHERE p.workspace_id=$2 AND (a.applicant_user_id=$1 OR (p.hiring_owner_user_id=$1 AND has_workspace_permission($1,$2,'interviews.finalize',p.department_id)) OR has_workspace_permission($1,$2,'applications.review',p.department_id)) AND ($5::text IS NULL OR a.status=$5) AND (NOT $6 OR a.status IN ('submitted','screening','interviewing')) ORDER BY {column} {direction} NULLS LAST,a.id ASC LIMIT $3 OFFSET $4");
+    let statement=format!("SELECT (to_jsonb(a)-'answers_json')||jsonb_build_object('applicant_name',u.display_name,'position',p.title,'department',d.name,'department_id',d.id,'hiring_owner_user_id',p.hiring_owner_user_id,'applicant_level',CASE WHEN m.volunteer_eligible AND m.personnel_level_id IS NULL THEN 'Volunteer' ELSE pl.label END,'applicant_role',CASE WHEN m.role='hr' THEN 'HR' WHEN EXISTS(SELECT 1 FROM divisions dv WHERE dv.workspace_id=p.workspace_id AND dv.lead_user_id=u.id AND dv.active) THEN 'Division head' WHEN EXISTS(SELECT 1 FROM departments ld WHERE ld.workspace_id=p.workspace_id AND ld.lead_user_id=u.id AND ld.active) THEN 'Department lead' ELSE NULL END,'applicant_department',current_department.name) FROM applications a JOIN users u ON u.id=a.applicant_user_id JOIN position_postings p ON p.id=a.position_posting_id JOIN departments d ON d.id=p.department_id LEFT JOIN workspace_memberships m ON m.workspace_id=p.workspace_id AND m.user_id=u.id LEFT JOIN personnel_levels pl ON pl.id=m.personnel_level_id AND pl.workspace_id=p.workspace_id LEFT JOIN departments current_department ON current_department.id=m.primary_department_id AND current_department.workspace_id=p.workspace_id WHERE p.workspace_id=$2 AND (a.applicant_user_id=$1 OR (p.hiring_owner_user_id=$1 AND has_workspace_permission($1,$2,'interviews.finalize',p.department_id)) OR has_workspace_permission($1,$2,'applications.review',p.department_id)) AND ($5::text IS NULL OR a.status=$5) AND (NOT $6 OR a.status IN ('submitted','screening','interviewing')) ORDER BY {column} {direction} NULLS LAST,a.id ASC LIMIT $3 OFFSET $4");
     let rows=state.db.query_all(sql(&statement,vec![actor.id.into(),actor.workspace_id.into(),page.limit().into(),page.offset().into(),query.status.into(),query.in_progress.unwrap_or(false).into()])).await?;
     let values: Vec<Value> = rows
         .into_iter()
@@ -869,6 +870,7 @@ pub async fn finalize(
         return Err(ApiError::bad("The applicant must belong to this workspace"));
     }
     if body.decision == "approve" {
+        super::hiring_approvals::require_advance_approval(&tx, &actor, false).await?;
         let level: Uuid = body
             .personnel_level_id
             .or(row.try_get::<Option<Uuid>>("", "personnel_level_id")?)

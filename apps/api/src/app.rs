@@ -1,6 +1,6 @@
 use axum::{routing::{get,post,put},Router,http::{HeaderValue,header}};
 
-use crate::{AppState,auth,features::{people,people_workspace_edit,workspace_profile,workspace_skills,workspace_permissions,workspace_teams,workspace_lists,workspace_hiring,workspace_volunteers,workspace_people_years,organization,terms,dashboard,lifecycle,notifications,detail,requests,push,alert_preferences,request_follow_up,schedules,workspaces}};
+use crate::{AppState,auth,features::{people,people_workspace_edit,workspace_profile,workspace_skills,workspace_permissions,workspace_teams,workspace_lists,workspace_hiring,hiring_approvals,workspace_volunteers,workspace_people_years,organization,terms,dashboard,lifecycle,notifications,detail,requests,push,alert_preferences,request_follow_up,schedules,workspaces}};
 pub fn router(s:AppState)->Router {
  let mut api=Router::new()
  .route("/auth/me",get(auth::me)).route("/auth/logout",post(auth::logout))
@@ -51,6 +51,8 @@ pub fn router(s:AppState)->Router {
  .route("/volunteer/approval-preview",get(workspace_volunteers::preview)).route("/volunteer/approval-decisions",post(workspace_volunteers::decide)).route("/volunteer/manual-decisions",post(workspace_volunteers::decide_manual)).route("/volunteer/reports/hours",get(workspace_volunteers::report))
  .route("/positions",get(workspace_hiring::positions).post(workspace_hiring::create_position)).route("/positions/{id}",get(workspace_hiring::position).patch(workspace_hiring::update_position))
  .route("/positions/{id}/owner",post(workspace_hiring::owner))
+ .route("/hiring/approval-settings",get(hiring_approvals::get).put(hiring_approvals::update))
+ .route("/hiring/authorizations/{user}",put(hiring_approvals::authorize))
  .route("/default-questions",get(workspace_hiring::questions).post(workspace_hiring::create_question)).route("/default-questions/{id}",axum::routing::patch(workspace_hiring::update_question))
  .route("/applications",get(workspace_hiring::applications).post(workspace_hiring::apply)).route("/applications/{id}",get(workspace_hiring::application).patch(workspace_hiring::edit_application)).route("/applications/{id}/submit",post(workspace_hiring::submit_application)).route("/applications/{id}/finalize",post(workspace_hiring::finalize))
  .route("/interviews",get(workspace_hiring::interviews).post(workspace_hiring::schedule)).route("/interviews/{id}/my-decision",put(workspace_hiring::recommend)).route("/interviews/{id}/notes",get(workspace_hiring::notes).post(workspace_hiring::add_note))

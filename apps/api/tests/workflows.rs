@@ -22,6 +22,46 @@ impl Harness{
 }
 
 #[sqlx::test(migrations="./migrations")]
+async fn hr_controls_lead_hiring_and_interview_authorization_per_workspace(db:PgPool) {
+ let h=Harness::new(db).await;
+ let hr=h.login().await;
+ let lead_login=h.login().await;
+ let lead=h.switch(&lead_login,"lead").await;
+ let lead_id=h.id("lead").await;
+ let app:Uuid=sqlx::query_scalar("SELECT id FROM applications LIMIT 1").fetch_one(&h.db).await.unwrap();
+ let flags=json!({"require_interview_approval":true,"require_hiring_approval":true});
+ assert_eq!(h.request("PUT","/hiring/approval-settings",Some(&lead),flags.clone()).await.0,StatusCode::FORBIDDEN);
+ assert_eq!(h.request("PUT","/hiring/approval-settings",Some(&hr),flags).await.0,StatusCode::OK);
+ let schedule=json!({"application_id":app,"scheduled_start_at":"2027-02-01T10:00:00Z","scheduled_end_at":"2027-02-01T10:30:00Z","timezone":"UTC","location_label":"Online","panel":[lead_id]});
+ let decision=json!({"decision":"approve","reason":"Qualified candidate","idempotency_key":Uuid::new_v4()});
+ assert_eq!(h.request("POST","/interviews",Some(&lead),schedule.clone()).await.0,StatusCode::FORBIDDEN);
+ assert_eq!(h.request("POST",&format!("/applications/{app}/finalize"),Some(&lead),decision.clone()).await.0,StatusCode::FORBIDDEN);
+ let path=format!("/hiring/authorizations/{lead_id}");
+ assert_eq!(h.request("PUT",&path,Some(&hr),json!({"can_schedule_interviews":true,"can_approve_applications":false})).await.0,StatusCode::OK);
+ let(status,created,_)=h.request("POST","/interviews",Some(&lead),schedule).await;assert_eq!(status,StatusCode::OK,"{created}");
+ assert_eq!(h.request("POST",&format!("/applications/{app}/finalize"),Some(&lead),decision.clone()).await.0,StatusCode::FORBIDDEN);
+ assert_eq!(h.request("PUT",&path,Some(&hr),json!({"can_schedule_interviews":false,"can_approve_applications":true})).await.0,StatusCode::OK);
+ let(status,result,_)=h.request("POST",&format!("/applications/{app}/finalize"),Some(&lead),decision).await;assert_eq!(status,StatusCode::OK,"{result}");
+ let workspace:Uuid=sqlx::query_scalar("INSERT INTO workspaces(name) VALUES('Independent workspace') RETURNING id").fetch_one(&h.db).await.unwrap();
+ sqlx::query("INSERT INTO workspace_memberships(workspace_id,user_id,role) VALUES($1,$2,'hr')").bind(workspace).bind(h.id("hr").await).execute(&h.db).await.unwrap();
+ let(status,other)=h.request_in_workspace("GET","/hiring/approval-settings",&hr,&workspace.to_string(),Value::Null).await;
+ assert_eq!(status,StatusCode::OK,"{other}");assert_eq!(other["require_hiring_approval"],false);assert_eq!(other["authorizations"].as_array().unwrap().len(),0);
+}
+
+#[sqlx::test(migrations="./migrations")]
+async fn staff_can_browse_open_shifts_without_seeing_filled_unassigned_shifts(db:PgPool) {
+ let h=Harness::new(db).await;let login=h.login().await;let staff=h.switch(&login,"staff").await;
+ let event:Uuid=sqlx::query_scalar("SELECT id FROM event_editions LIMIT 1").fetch_one(&h.db).await.unwrap();
+ let dept=h.dept("Programming").await;let actor=h.id("hr").await;
+ let open:Uuid=sqlx::query_scalar("INSERT INTO event_shifts(event_edition_id,department_id,title,starts_at,ends_at,slots,created_by_user_id) VALUES($1,$2,'Open slot',now(),now()+interval '1 hour',1,$3) RETURNING id").bind(event).bind(dept).bind(actor).fetch_one(&h.db).await.unwrap();
+ let full:Uuid=sqlx::query_scalar("INSERT INTO event_shifts(event_edition_id,department_id,title,starts_at,ends_at,slots,created_by_user_id) VALUES($1,$2,'Filled slot',now(),now()+interval '1 hour',1,$3) RETURNING id").bind(event).bind(dept).bind(actor).fetch_one(&h.db).await.unwrap();
+ sqlx::query("INSERT INTO event_shift_assignments(shift_id,user_id) VALUES($1,$2)").bind(full).bind(h.id("staff2").await).execute(&h.db).await.unwrap();
+ let(status,items,_)=h.request("GET","/schedules",Some(&staff),Value::Null).await;assert_eq!(status,StatusCode::OK,"{items}");
+ assert!(items.as_array().unwrap().iter().any(|s|s["id"]==open.to_string()));
+ assert!(!items.as_array().unwrap().iter().any(|s|s["id"]==full.to_string()));
+}
+
+#[sqlx::test(migrations="./migrations")]
 async fn workspace_list_is_limited_to_memberships_except_for_system_administrators(db: PgPool) {
  let h = Harness::new(db).await;
  let hr = h.login().await;

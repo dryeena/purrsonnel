@@ -6,6 +6,7 @@ pub mod workspace_permissions;
 pub mod workspace_teams;
 pub mod workspace_lists;
 pub mod workspace_hiring;
+pub mod hiring_approvals;
 pub mod workspace_volunteers;
 pub mod workspace_people_years;
 pub mod organization;

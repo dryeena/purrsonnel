@@ -30,7 +30,7 @@ pub async fn tree(State(s): State<AppState>, p: WorkspacePrincipal) -> Result<Js
        THEN jsonb_build_object('member_count',(SELECT count(*) FROM user_departments m WHERE m.department_id=d.id AND m.workspace_id=$2 AND m.ended_at IS NULL))
        ELSE '{}'::jsonb END ORDER BY d.name,d.id)
        FROM departments d LEFT JOIN users u ON u.id=d.lead_user_id WHERE d.workspace_id=$2 AND d.active),'[]'::jsonb),
-     'divisions',COALESCE((SELECT jsonb_agg(to_jsonb(d) ORDER BY d.name,d.id) FROM divisions d WHERE d.workspace_id=$2 AND d.active),'[]'::jsonb),
+     'divisions',COALESCE((SELECT jsonb_agg(to_jsonb(d)||jsonb_build_object('lead_name',u.display_name) ORDER BY d.name,d.id) FROM divisions d LEFT JOIN users u ON u.id=d.lead_user_id WHERE d.workspace_id=$2 AND d.active),'[]'::jsonb),
      'levels',COALESCE((SELECT jsonb_agg(to_jsonb(l) ORDER BY l.rank,l.id) FROM personnel_levels l WHERE l.workspace_id=$2 AND l.active),'[]'::jsonb),
      'position_levels',COALESCE((SELECT jsonb_agg(to_jsonb(l) ORDER BY l.sort_order,l.id) FROM position_levels l WHERE l.workspace_id=$2 AND l.active),'[]'::jsonb),
      'events',COALESCE((SELECT jsonb_agg(to_jsonb(e) ORDER BY e.year DESC,e.id) FROM event_editions e WHERE e.workspace_id=$2 AND e.active),'[]'::jsonb))

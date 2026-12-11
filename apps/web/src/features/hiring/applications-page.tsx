@@ -10,6 +10,7 @@ import type { Row } from '../../types/api';
 
 import { ApplicationDetails } from './application-details';
 import { Finalize } from './finalize-dialog';
+import { HiringApprovalSettings } from './hiring-approval-settings';
 import { ScheduleInterview } from './schedule-interview';
 
 export function Applications(_: { path?: string }) {
@@ -38,7 +39,9 @@ export function Applications(_: { path?: string }) {
             ? 'A thoughtful process for every person who raises their hand.'
             : 'Your next opportunity, one step at a time.'
         }
-      />
+      >
+        <HiringApprovalSettings />
+      </PageHead>
       <Panel>
         <div class="directory-toolbar">
           <select
@@ -90,7 +93,18 @@ export function Applications(_: { path?: string }) {
                     <td>
                       <div class="person-cell">
                         <Avatar small name={a.applicant_name} />
-                        <strong>{a.applicant_name}</strong>
+                        <span>
+                          <strong>{a.applicant_name}</strong>
+                          <small>
+                            {[
+                              a.applicant_level || 'No personnel level',
+                              a.applicant_role,
+                              a.applicant_department,
+                            ]
+                              .filter(Boolean)
+                              .join(' · ')}
+                          </small>
+                        </span>
                       </div>
                     </td>
                     <td>{a.position}</td>
